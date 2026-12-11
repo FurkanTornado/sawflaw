@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/backend/">
+    <Project Path="src/backend/SawFlaw.Api/SawFlaw.Api.csproj" />
+    <Project Path="src/backend/SawFlaw.Application/SawFlaw.Application.csproj" />
+    <Project Path="src/backend/SawFlaw.Domain/SawFlaw.Domain.csproj" />
+    <Project Path="src/backend/SawFlaw.Infrastructure/SawFlaw.Infrastructure.csproj" />
+    <Project Path="src/backend/SawFlaw.Worker/SawFlaw.Worker.csproj" />
+  </Folder>
+</Solution>
