@@ -1,5 +1,7 @@
-# SawFlaw mobil
+# SawFlaw Mobile
 
-Flutter giriş uygulaması Android ve iOS için oluşturuldu. Yerel çalıştırma adımları [ana README](../../README.md) dosyasında.
+Flutter app source for the SawFlaw Android and iOS interface. It contains the Rev3-oriented screens, shared widgets, and navigation.
 
-İlk özellik dilimlerinde kamera ve galeri, GPS ve pin, harita, gönderim geçmişi, eşleşme onayı ve bildirimler eklenecek. Mobil uygulama ana API'ye bağlanır. API adresi ve cihaz/emülatör ayarları ilk bağlantı diliminde tanımlanır.
+The current screens use a synthetic in-memory repository. They do not connect to the real API or implement real camera, gallery, or GPS flows. This is an early UI implementation, not a complete mobile product.
+
+Run the widget and navigation tests from this directory with `flutter test` after Flutter dependencies are available. See the [project README](../../README.md) for overall status and remaining work.
