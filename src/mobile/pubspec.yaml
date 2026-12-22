@@ -9,7 +9,13 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_map: ^8.4.0
+  flutter_secure_storage: ^11.2.0
   flutter_svg: ^2.3.4
+  geolocator: ^14.1.2
+  http: ^1.7.0
+  image_picker: ^1.2.4
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:

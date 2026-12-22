@@ -26,6 +26,17 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Yol bildirimi için çukurun fotoğrafını çekmek üzere kamera kullanılır.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Yol bildirimi için galeriden bir fotoğraf seçilir.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Fotoğrafın konumunu kaydetmek veya haritada pin seçmek için konum kullanılır.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
