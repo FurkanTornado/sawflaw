@@ -30,19 +30,13 @@ venv/
 **/.gradle/
 **/DerivedData/
 
-# Private local guidance, plans, reports, and internal tools
+# Private documentation (separate repository) and local agent entry
 /AGENTS.md
-/ARCHITECTURE.md
-/PROJECT.md
-/PROJECT_WORKFLOW.md
-/PROMPT_RULES.md
-/README.md
-/.tornex-dev/
-/project_context/
-/mvp_plans/
-/prompt_plans/
-/reports/
-/scripts/
+/docs/
+
+# Local test output
+/.test-output/
+/.g04-*/
 
 # Local datasets, raw media, and generated model outputs
 **/local-data/
