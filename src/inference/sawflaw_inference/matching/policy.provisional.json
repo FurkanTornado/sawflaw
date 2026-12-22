@@ -1,0 +1,12 @@
+{
+  "version": "g06-orb-provisional-v1",
+  "provisional": true,
+  "context_ratio": 0.25,
+  "crop_max_side": 320,
+  "orb_features": 1000,
+  "orb_fast_threshold": 7,
+  "ratio_test": 0.8,
+  "ransac_threshold_px": 6.0,
+  "score_half_inliers": 20,
+  "strong_score": 0.35
+}

@@ -1,0 +1,13 @@
+{
+  "LocationPolicy": {
+    "Version": "g06-location-provisional-v1",
+    "IsProvisional": true,
+    "MaxMeasurementAgeSeconds": 60,
+    "MaxClockSkewSeconds": 10,
+    "MaxAccuracyMeters": 25,
+    "ProximityRadiusMeters": 30,
+    "CandidateBaseRadiusMeters": 25,
+    "CandidateMaxRadiusMeters": 75,
+    "MaxNearbyCandidates": 20
+  }
+}
