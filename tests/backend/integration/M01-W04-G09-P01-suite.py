@@ -419,7 +419,25 @@ def main():
                 sql(f"UPDATE jobs SET status='Processing',lease_owner='lost',lease_expires_at=now()-interval '1 minute',finished_at=NULL,max_attempts={bound} WHERE submission_id='{sub}' AND media_version=1 AND job_kind='analyze'")
                 worker_process=launch(worker)
                 wait(lambda: sql(f"SELECT count(*) FROM jobs WHERE submission_id='{sub}' AND media_version=1 AND status IN ('Processing','Queued')")=="0","F02 lease reclaimed")
-            check("F02 current state kept",sql(state_sql).replace("FailedRejected","SucceededRejected")==before_state)
+            check("F02 current state kept",sql(state_sql)==before_state)
+            # F06: same photo version, but the submission already left the analysis; a real interruption still goes to review.
+            live=submitted(owner,80,54.1,30.1); check("F06 published",approve(live,"f06-live")[0]==200)
+            asked=submitted(owner,81,55.1,30.1); check("F06 retake",decision(asked,{"type":"request_rephoto","reason":"x"})[0]==200)
+            broken=submitted(owner,82,56.1,30.1)
+            sql(f"UPDATE submissions SET processing_status='Processing',publication_status='Pending',match_status='NotChecked' WHERE id='{broken}'")
+            one="SELECT processing_status||'|'||publication_status||'|'||match_status||'|'||rephoto_requested FROM submissions WHERE id='%s'"
+            for sub,expected in ((live,sql(one%live)),(asked,sql(one%asked)),(broken,"Failed|Review|ManualReview|false")):
+                worker_process.kill(); worker_process.wait()
+                sql(f"UPDATE jobs SET status='Processing',lease_owner='lost',lease_expires_at=now()-interval '1 minute',finished_at=NULL,max_attempts=attempt WHERE submission_id='{sub}' AND job_kind='analyze'")
+                worker_process=launch(worker)
+                wait(lambda: sql(f"SELECT status FROM jobs WHERE submission_id='{sub}' AND job_kind='analyze'")=="Failed","F06 lease reclaimed")
+                check("F06 expired lease result "+expected,sql(one%sub)==expected)
+            # F08: closing and reopening a request leaves only the newest one answerable.
+            check("F08 reopen",decision(asked,{"type":"reject","reason":"x"})[0]==200 and decision(asked,{"type":"request_rephoto","reason":"again"})[0]==200)
+            check("F08 only newest request valid",retakes(owner,asked)==[False,True])
+            # F07: an approval stored without its content cannot prove that a repeat is the same request.
+            sql("UPDATE review_actions SET request_hash=NULL WHERE idempotency_key='f06-live'")
+            check("F07 unknown content conflicts",approve_version(live,99,"f06-live","other")[1].get("errorCode")=="idempotency_conflict")
             check("F02 retry keeps rejection",sql(f"SELECT publication_status FROM submissions WHERE id='{retry}'")=="Rejected")
             check("F02 no false notification","lease_expired_review" not in json.dumps(inbox(owner)+inbox(other)))
             print(f"G09_RESULT {checks}/{checks}",flush=True)

@@ -270,7 +270,7 @@ def load_mock_stats():
 
 
 def media_matches(submission_id: str) -> bool:
-    row = psql(f"SELECT storage_key || '|' || sha256 FROM media_assets WHERE submission_id='{submission_id}' AND version=1")
+    row = psql(f"SELECT storage_key || '|' || sha256 FROM media_assets WHERE submission_id='{submission_id}' AND version=1 AND kind='original'")
     if not row:
         return False
     storage_key, expected_sha = row.split("|", 1)
@@ -305,6 +305,8 @@ def run_regression() -> None:
     require(second_status == 202, "queued synthetic submission was not accepted")
     timeout_id = first["submissionId"]
     queued_id = second["submissionId"]
+    timeout_job_id = first["jobId"].lower()  # The mock service records calls by job.
+    queued_job_id = second["jobId"].lower()
     require(psql("SELECT count(*) FROM submissions") == "2" and psql("SELECT count(*) FROM jobs") == "2",
             "idempotency replay produced duplicate durable records")
 
@@ -380,10 +382,10 @@ def run_regression() -> None:
             queued_job = psql(f"SELECT status || '|' || attempt FROM jobs WHERE submission_id='{queued_id}'")
             stats = load_mock_stats()
             calls = stats.get("calls", [])
-            by_attempt = {(call["submissionId"], int(call["attempt"])): call for call in calls}
-            first_call = by_attempt.get((timeout_id.lower(), 1))
-            second_job_call = by_attempt.get((queued_id.lower(), 1))
-            retry_call = by_attempt.get((timeout_id.lower(), 2))
+            by_attempt = {(call["jobId"], int(call["attempt"])): call for call in calls}
+            first_call = by_attempt.get((timeout_job_id, 1))
+            second_job_call = by_attempt.get((queued_job_id, 1))
+            retry_call = by_attempt.get((timeout_job_id, 2))
             require(timeout_attempt1 == "Failed|ai_timeout" and timeout_job == "Succeeded|2" and queued_job == "Succeeded|1",
                     "normal timeout/retry did not preserve existing retry outcomes")
             require(stats.get("maxConcurrentRequests") == 1 and len(calls) == 3,

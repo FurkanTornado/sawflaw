@@ -104,7 +104,10 @@ public sealed partial class PostgresSawFlawStore
              THEN s.id IS NULL OR s.match_status <> 'AwaitingUser' OR
               COALESCE((e.payload->>'candidateListVersion')::integer,-1) <> s.candidate_list_version
              WHEN n.kind='retake-request' THEN s.id IS NULL OR NOT s.rephoto_requested OR
-              COALESCE((e.payload->>'mediaVersion')::integer,-1) <> s.current_media_version ELSE false END)
+              COALESCE((e.payload->>'mediaVersion')::integer,-1) <> s.current_media_version OR
+              EXISTS(SELECT 1 FROM notifications newer JOIN outbox_events ne ON ne.id=newer.source_event_id
+                WHERE newer.user_id=n.user_id AND newer.kind='retake-request' AND ne.aggregate_id=e.aggregate_id
+                AND newer.created_at>n.created_at) ELSE false END)
            ORDER BY n.created_at DESC,n.id),'[]'::jsonb)
           FROM notifications n JOIN outbox_events e ON e.id=n.source_event_id
           LEFT JOIN submissions s ON e.aggregate_type='Submission' AND s.id=e.aggregate_id WHERE n.user_id=@user

@@ -424,7 +424,8 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                     await using var resetSub = new NpgsqlCommand("""
                         UPDATE submissions
                         SET processing_status = 'Queued', updated_at = now()
-                        WHERE id = @subId AND current_media_version = @mv AND NOT rephoto_requested AND publication_status <> 'Rejected'
+                        WHERE id = @subId AND current_media_version = @mv AND processing_status = 'Processing'
+                          AND NOT rephoto_requested AND publication_status <> 'Rejected'
                         """, connection, transaction);
                     resetSub.Parameters.AddWithValue("mv", activeMediaVersion);
                     resetSub.Parameters.AddWithValue("subId", activeSubmissionId);
@@ -455,7 +456,8 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                     await using var failSub = new NpgsqlCommand("""
                         UPDATE submissions
                         SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
-                        WHERE id = @subId AND current_media_version = @mv AND NOT rephoto_requested AND publication_status <> 'Rejected'
+                        WHERE id = @subId AND current_media_version = @mv AND processing_status = 'Processing'
+                          AND NOT rephoto_requested AND publication_status <> 'Rejected'
                         """, connection, transaction);
                     failSub.Parameters.AddWithValue("mv", activeMediaVersion);
                     failSub.Parameters.AddWithValue("subId", activeSubmissionId);
@@ -464,7 +466,8 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                     {
                         await using var finish = ReviewCommand("""
                             UPDATE submissions SET processing_status='Failed',updated_at=now()
-                            WHERE id=@id AND current_media_version=@version AND (rephoto_requested OR publication_status='Rejected')
+                            WHERE id=@id AND current_media_version=@version AND processing_status='Processing'
+                              AND (rephoto_requested OR publication_status='Rejected')
                             """, connection, transaction, ("id", activeSubmissionId), ("version", activeMediaVersion));
                         await finish.ExecuteNonQueryAsync(cancellationToken);
                     }

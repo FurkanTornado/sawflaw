@@ -934,8 +934,8 @@ public sealed partial class PostgresSawFlawStore
                 var prevMatch = reader.GetString(4);
                 var prevReportId = reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5);
                 var prevCropId = reader.IsDBNull(6) ? (Guid?)null : reader.GetGuid(6);
-                // Rows written before the hash existed can only be compared by submission.
-                var sameRequest = reader.IsDBNull(7) || reader.GetString(7) == ApprovalHash(approval);
+                // Without a stored hash a repeat cannot be proven identical, so it is treated as a conflict.
+                var sameRequest = !reader.IsDBNull(7) && reader.GetString(7) == ApprovalHash(approval);
                 await reader.CloseAsync();
 
                 if (prevSubId == approval.SubmissionId && prevAction == "approve" && sameRequest)
