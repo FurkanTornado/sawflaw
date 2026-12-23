@@ -15,3 +15,10 @@ VALUES
 
 INSERT INTO user_roles(user_id, role_name)
 SELECT id, 'admin' FROM users WHERE email_normalized = 'M01-G03-ADMIN@EXAMPLE.TEST';
+
+-- Public reports require an explicitly approved, synthetic crop.
+INSERT INTO media_assets(id, submission_id, version, kind, visibility, storage_key, sha256)
+VALUES ('60606060-6060-4060-8060-606060606060', '10101010-1010-4010-8010-101010101010',
+        1, 'public-crop', 'public-approved', 'synthetic/g03-crop.png', 'synthetic-fixture');
+UPDATE reports SET safe_media_asset_id='60606060-6060-4060-8060-606060606060'
+WHERE id='40404040-4040-4040-8040-404040404040';

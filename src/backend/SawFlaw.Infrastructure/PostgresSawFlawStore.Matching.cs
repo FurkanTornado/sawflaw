@@ -161,8 +161,10 @@ public sealed partial class PostgresSawFlawStore
         // Read current submission version state (ignore stale media versions).
         int currentMediaVersion = 0;
         int currentListVersion = 0;
+        bool rephotoRequested = false;
+        bool rejected = false;
         await using (var subRow = new NpgsqlCommand("""
-            SELECT current_media_version, candidate_list_version
+            SELECT current_media_version, candidate_list_version, rephoto_requested, publication_status
             FROM submissions
             WHERE id = @subId
             FOR UPDATE
@@ -174,11 +176,20 @@ public sealed partial class PostgresSawFlawStore
             {
                 currentMediaVersion = reader.GetInt32(0);
                 currentListVersion = reader.GetInt32(1);
+                rephotoRequested = reader.GetBoolean(2);
+                rejected = reader.GetString(3) == "Rejected";
             }
         }
 
-        if (currentMediaVersion != job.MediaVersion)
+        if (currentMediaVersion != job.MediaVersion || rephotoRequested || rejected)
         {
+            if (currentMediaVersion == job.MediaVersion)
+            {
+                await using var finish=ReviewCommand("""
+                  UPDATE submissions SET processing_status='Succeeded',updated_at=now() WHERE id=@id AND current_media_version=@version
+                  """,connection,transaction,("id",job.SubmissionId),("version",job.MediaVersion));
+                await finish.ExecuteNonQueryAsync(cancellationToken);
+            }
             await transaction.CommitAsync(cancellationToken);
             return true;
         }
@@ -1063,6 +1074,16 @@ public sealed partial class PostgresSawFlawStore
         // 4) LinkedExisting: approve crop visibility only; do not create a duplicate RoadIssue (ADR-009).
         if (sub.MatchStatus == nameof(MatchStatus.LinkedExisting) && sub.LinkedRoadIssueId.HasValue)
         {
+            await using (var active = new NpgsqlCommand("""
+                SELECT EXISTS(SELECT 1 FROM road_issues ri JOIN reports r ON r.road_issue_id=ri.id
+                  WHERE ri.id=@id AND ri.status IN ('New','Investigating') AND r.is_current AND r.visibility='public')
+                """, connection, transaction))
+            {
+                active.Parameters.AddWithValue("id", sub.LinkedRoadIssueId.Value);
+                if (!(bool)(await active.ExecuteScalarAsync(cancellationToken))!)
+                    return new AdminApprovalResult(AdminApprovalResultKind.Conflict, SubmissionId: sub.Id,
+                        ErrorCode: "inactive_target", ErrorMessage: "Linked road issue is no longer active.");
+            }
             EnsureTransition(
                 StatusTransitions.CanTransition(Enum.Parse<PublicationStatus>(sub.PublicationStatus), PublicationStatus.Published),
                 "Invalid publication transition for linked submission.");
@@ -1086,7 +1107,7 @@ public sealed partial class PostgresSawFlawStore
             await InsertReviewActionAsync(connection, transaction, approval, cancellationToken);
             await WriteAuditLogAsync(
                 connection, transaction,
-                $"admin-approve-linked:{sub.Id:N}:v{sub.CurrentMediaVersion}",
+                $"admin-approve-linked:{sub.Id:N}:v{sub.CurrentMediaVersion}:{approval.AdminUserId:N}:{approval.IdempotencyKey}",
                 approval.AdminUserId, "Submission", sub.Id, "approve-linked-crop", approval.Reason,
                 new { publicationStatus = sub.PublicationStatus, cropVisibility },
                 new { publicationStatus = nameof(PublicationStatus.Published), cropVisibility = "public-approved", linkedRoadIssueId = sub.LinkedRoadIssueId },
@@ -1094,7 +1115,7 @@ public sealed partial class PostgresSawFlawStore
 
             await EmitIdempotentNotificationAsync(
                 connection, transaction, sub.OwnerUserId,
-                $"submission-published:{sub.Id:N}:v{sub.CurrentMediaVersion}",
+                $"submission-published:{sub.Id:N}:v{sub.CurrentMediaVersion}:{approval.AdminUserId:N}:{approval.IdempotencyKey}",
                 "analysis-result", "analysis-result", sub.Id,
                 new { submissionId = sub.Id, outcome = "LinkedCropApproved", roadIssueId = sub.LinkedRoadIssueId },
                 cancellationToken);
@@ -1250,7 +1271,7 @@ public sealed partial class PostgresSawFlawStore
         await InsertSubmissionObservationIdempotentAsync(
             connection, transaction,
             roadIssueId, sub.OwnerUserId, sub.Id,
-            $"initial-report:{sub.Id:N}",
+            $"initial-report:{sub.Id:N}:{approval.AdminUserId:N}:{approval.IdempotencyKey}",
             "initial-report",
             sub.Latitude, sub.Longitude, sub.MeasuredAt ?? sub.CapturedAt ?? sub.CreatedAt, sub.AccuracyMeters ?? 0,
             cancellationToken);
@@ -1271,7 +1292,7 @@ public sealed partial class PostgresSawFlawStore
         await InsertReviewActionAsync(connection, transaction, approval, cancellationToken);
         await WriteAuditLogAsync(
             connection, transaction,
-            $"admin-approve-publish:{sub.Id:N}:v{sub.CurrentMediaVersion}",
+            $"admin-approve-publish:{sub.Id:N}:v{sub.CurrentMediaVersion}:{approval.AdminUserId:N}:{approval.IdempotencyKey}",
             approval.AdminUserId, "Submission", sub.Id, "approve-publish", approval.Reason,
             new { publicationStatus = sub.PublicationStatus, matchStatus = sub.MatchStatus, cropVisibility },
             new { publicationStatus = nameof(PublicationStatus.Published), roadIssueId, reportId, cropAssetId = cropAssetId.Value, cropVisibility = "public-approved" },
@@ -1279,7 +1300,7 @@ public sealed partial class PostgresSawFlawStore
 
         await EmitIdempotentNotificationAsync(
             connection, transaction, sub.OwnerUserId,
-            $"submission-published:{sub.Id:N}:v{sub.CurrentMediaVersion}",
+            $"submission-published:{sub.Id:N}:v{sub.CurrentMediaVersion}:{approval.AdminUserId:N}:{approval.IdempotencyKey}",
             "analysis-result", "analysis-result", sub.Id,
             new { submissionId = sub.Id, outcome = "Published", roadIssueId, reportId },
             cancellationToken);
@@ -1404,7 +1425,10 @@ public sealed partial class PostgresSawFlawStore
             insert.Parameters.AddWithValue("measuredAt", measuredAt);
             insert.Parameters.AddWithValue("accuracy", NpgsqlDbType.Double, Math.Max(0.0, accuracyMeters));
             if (await insert.ExecuteScalarAsync(cancellationToken) is Guid inserted)
+            {
+                await RecordSourceAsync(connection, transaction, inserted, submissionId, cancellationToken);
                 return inserted;
+            }
         }
 
         await using var lookup = new NpgsqlCommand("""
@@ -1412,7 +1436,9 @@ public sealed partial class PostgresSawFlawStore
             """, connection, transaction);
         lookup.Parameters.AddWithValue("issueId", roadIssueId);
         lookup.Parameters.AddWithValue("userId", userId);
-        return (Guid)(await lookup.ExecuteScalarAsync(cancellationToken))!;
+        var existing = (Guid)(await lookup.ExecuteScalarAsync(cancellationToken))!;
+        await RecordSourceAsync(connection, transaction, existing, submissionId, cancellationToken);
+        return existing;
     }
 
     private static async Task InsertReviewActionAsync(

@@ -75,10 +75,15 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
     {
         const string sql = """
             SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at,
-                   ma.id
+                   ma.id,
+                   (SELECT count(DISTINCT o.user_id)::int FROM observations o WHERE o.road_issue_id=ri.id),
+                   (SELECT count(DISTINCT r2.road_issue_id)::int FROM reports r2 JOIN road_issues i2 ON i2.id=r2.road_issue_id
+                    JOIN media_assets m2 ON m2.id=r2.safe_media_asset_id AND m2.kind='public-crop' AND m2.visibility='public-approved'
+                    WHERE r2.is_current AND r2.visibility='public' AND i2.status IN ('New','Investigating')
+                    AND ST_Equals(r2.location::geometry,r.location::geometry))
             FROM reports r
             JOIN road_issues ri ON ri.id = r.road_issue_id
-            LEFT JOIN media_assets ma
+            JOIN media_assets ma
                    ON ma.id = r.safe_media_asset_id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
             WHERE r.is_current AND r.visibility = 'public' AND ri.status IN ('New','Investigating')
             ORDER BY r.published_at DESC, r.id
@@ -95,10 +100,15 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
     {
         const string sql = """
             SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at,
-                   ma.id
+                   ma.id,
+                   (SELECT count(DISTINCT o.user_id)::int FROM observations o WHERE o.road_issue_id=ri.id),
+                   (SELECT count(DISTINCT r2.road_issue_id)::int FROM reports r2 JOIN road_issues i2 ON i2.id=r2.road_issue_id
+                    JOIN media_assets m2 ON m2.id=r2.safe_media_asset_id AND m2.kind='public-crop' AND m2.visibility='public-approved'
+                    WHERE r2.is_current AND r2.visibility='public' AND i2.status IN ('New','Investigating')
+                    AND ST_Equals(r2.location::geometry,r.location::geometry))
             FROM reports r
             JOIN road_issues ri ON ri.id = r.road_issue_id
-            LEFT JOIN media_assets ma
+            JOIN media_assets ma
                    ON ma.id = r.safe_media_asset_id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
             WHERE r.id = @id AND r.is_current AND r.visibility = 'public' AND ri.status IN ('New','Investigating')
             """;
@@ -298,7 +308,11 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                    ma.storage_key, COALESCE(ma.content_type, 'application/octet-stream'), ma.sha256, COALESCE(ma.byte_length, 0)
             FROM media_assets ma
             JOIN submissions s ON s.id = ma.submission_id
+            JOIN road_issues ri ON ri.id = s.linked_road_issue_id
+            JOIN reports r ON r.road_issue_id = ri.id AND r.is_current AND r.visibility = 'public'
             WHERE ma.id = @id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
+              AND s.publication_status = 'Published' AND s.current_media_version = ma.version
+              AND ri.status IN ('New','Investigating')
             """;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(sql, connection);
@@ -555,10 +569,11 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
             await using (var updateSub = new NpgsqlCommand("""
                 UPDATE submissions
                 SET processing_status = 'Processing', updated_at = now()
-                WHERE id = @subId
+                WHERE id = @subId AND current_media_version = @mv AND NOT rephoto_requested AND publication_status <> 'Rejected'
                 """, connection, transaction))
             {
                 updateSub.Parameters.AddWithValue("subId", candidate.SubmissionId);
+                updateSub.Parameters.AddWithValue("mv", candidate.MediaVersion);
                 await updateSub.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -654,7 +669,7 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                 await using (var updateSub = new NpgsqlCommand("""
                     UPDATE submissions
                     SET processing_status = 'Queued', updated_at = now()
-                    WHERE id = @subId AND current_media_version = @mv
+                    WHERE id = @subId AND current_media_version = @mv AND NOT rephoto_requested AND publication_status <> 'Rejected'
                     """, connection, transaction))
                 {
                     updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
@@ -700,18 +715,27 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
                 }
 
                 // AC-09: photo preserved; exhausted technical failures route to admin Review, never auto-Rejected.
+                bool routedToReview;
                 await using (var updateSub = new NpgsqlCommand("""
                     UPDATE submissions
                     SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
-                    WHERE id = @subId AND current_media_version = @mv
+                    WHERE id = @subId AND current_media_version = @mv AND NOT rephoto_requested AND publication_status <> 'Rejected'
                     """, connection, transaction))
                 {
                     updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
                     updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
-                    await updateSub.ExecuteNonQueryAsync(cancellationToken);
+                    routedToReview = await updateSub.ExecuteNonQueryAsync(cancellationToken) == 1;
                 }
 
-                await EmitIdempotentNotificationAsync(
+                if (!routedToReview)
+                {
+                    await using var finish=ReviewCommand("""
+                      UPDATE submissions SET processing_status='Failed',updated_at=now()
+                      WHERE id=@id AND current_media_version=@version AND (rephoto_requested OR publication_status='Rejected')
+                      """,connection,transaction,("id",job.SubmissionId),("version",job.MediaVersion));
+                    await finish.ExecuteNonQueryAsync(cancellationToken);
+                }
+                if (routedToReview) await EmitIdempotentNotificationAsync(
                     connection,
                     transaction,
                     job.OwnerUserId,
@@ -732,6 +756,8 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await AcquireFinalWriteLockAsync(connection, transaction, cancellationToken);
 
         // 1) Check idempotency key first so conflicting reuse always returns 409 Conflict (AC-04 / G03 contract).
         await using (var idemLookup = new NpgsqlCommand("""
@@ -793,10 +819,10 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
 
         // 3) Enforce unique (road_issue_id, user_id) so one user is never counted twice (AC-10).
         await using (var insert = new NpgsqlCommand("""
-            INSERT INTO observations(id, road_issue_id, user_id, idempotency_key, location, measured_at, accuracy_m, observation_kind)
+            INSERT INTO observations(id, road_issue_id, user_id, idempotency_key, location, measured_at, accuracy_m, observation_kind, independently_confirmed)
             VALUES (@id, @issue, @user, @key,
                     ST_SetSRID(ST_MakePoint(@longitude, @latitude), 4326)::geography,
-                    @measured, @accuracy, 'photoless')
+                    @measured, @accuracy, 'photoless', true)
             ON CONFLICT DO NOTHING
             RETURNING id
             """, connection, transaction))
@@ -844,6 +870,9 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
             existingByUserIssue.Parameters.AddWithValue("user", observation.UserId);
             if (await existingByUserIssue.ExecuteScalarAsync(cancellationToken) is Guid existingId)
             {
+                await using var independent = new NpgsqlCommand("UPDATE observations SET independently_confirmed = true WHERE id = @id", connection, transaction);
+                independent.Parameters.AddWithValue("id", existingId);
+                await independent.ExecuteNonQueryAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return new ObservationWriteResult(
                     ObservationWriteResultKind.Existing,
@@ -1004,7 +1033,8 @@ public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, Lo
         reader.GetDouble(2),
         reader.GetDouble(3),
         reader.GetFieldValue<DateTimeOffset>(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5));
+        reader.IsDBNull(5) ? null : reader.GetGuid(5),
+        reader.GetInt32(6), reader.GetInt32(7));
 
     private static OwnedSubmission ReadOwnedSubmission(NpgsqlDataReader reader) => new(
         reader.GetGuid(0),

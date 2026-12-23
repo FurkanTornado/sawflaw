@@ -11,7 +11,9 @@ public sealed record PublicReport(
     double Latitude,
     double Longitude,
     DateTimeOffset PublishedAt,
-    Guid? SafeMediaAssetId = null);
+    Guid? SafeMediaAssetId = null,
+    int ConfirmingUsers = 0,
+    int Density = 1);
 public sealed record OwnedSubmission(
     Guid Id,
     Guid OwnerUserId,

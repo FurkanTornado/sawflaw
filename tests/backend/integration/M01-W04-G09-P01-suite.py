@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Disposable PostgreSQL/PostGIS + real API/worker integration checks. Build the solution first."""
+import concurrent.futures
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+
+ROOT = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, text=True, capture_output=True, **kw).stdout.strip()
+
+def main():
+    db = "sawflaw_g09_test_" + uuid.uuid4().hex
+    api_port, mock_port = port(), port()
+    base = f"http://127.0.0.1:{api_port}"
+    mock_base = f"http://127.0.0.1:{mock_port}"
+    checks = 0
+    processes = []
+    server = None
+    gate_entered, gate_release = threading.Event(), threading.Event()
+    gated = set()
+    def check(label, condition):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("PASS", label, flush=True)
+    def sql(statement):
+        return run("psql", "-X", "-h", "localhost", "-d", db, "-v", "ON_ERROR_STOP=1", "-Atqc", statement)
+    def request(method, path, body=None, token=None, key=None, raw=None, content_type=None):
+        headers = {}
+        if token: headers["Authorization"] = "Bearer " + token
+        if key: headers["Idempotency-Key"] = key
+        if body is not None:
+            raw = json.dumps(body).encode()
+            content_type = "application/json"
+        if content_type: headers["Content-Type"] = content_type
+        req = urllib.request.Request(base + path, data=raw, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=25) as response:
+                data = response.read()
+                return response.status, json.loads(data) if data and "json" in response.headers.get("Content-Type","") else data
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            try: data = json.loads(data)
+            except ValueError: pass
+            return e.code, data
+    def wait(predicate, label, timeout=25):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if predicate(): return
+            time.sleep(.08)
+        raise AssertionError("timeout: " + label)
+    def ready():
+        try: return request("GET", "/healthz")[0] == 200
+        except OSError: return False
+    spec = importlib.util.spec_from_file_location("fixture", HERE / "M01-W04-G08-P01-mock-services.py")
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    original = fixture.STATE.analyze
+    def delayed(req):
+        if str(req.get("submissionId","")) in gated and req.get("mediaVersion") == 1:
+            gate_entered.set()
+            if not gate_release.wait(45): raise RuntimeError("test gate timeout")
+        return original(req)
+    fixture.STATE.analyze = delayed
+    try:
+        run("createdb", "-h", "localhost", db)
+        with tempfile.TemporaryDirectory(prefix="sawflaw-g09-") as temp:
+            env = os.environ.copy()
+            user = run("psql", "-h", "localhost", "-d", "postgres", "-Atqc", "select current_user")
+            env.update({"ConnectionStrings__SawFlaw":f"Host=localhost;Database={db};Username={user}",
+                        "Authentication__SigningKey":uuid.uuid4().hex + uuid.uuid4().hex,
+                        "Media__RootPath":str(Path(temp)/"media"), "Inference__BaseUrl":mock_base,
+                        "Inference__InternalToken":fixture.INTERNAL_TOKEN,
+                        "Worker__RequestTimeoutMs":"60000","Worker__LeaseDurationMs":"90000",
+                        "ASPNETCORE_URLS":base, "DOTNET_ENVIRONMENT":"Development"})
+            api = ROOT/"src/backend/SawFlaw.Api/bin/Debug/net10.0/SawFlaw.Api.dll"
+            worker = ROOT/"src/backend/SawFlaw.Worker/bin/Debug/net10.0/SawFlaw.Worker.dll"
+            run("dotnet",str(api),"--migrate",env=env)
+            run("dotnet",str(api),"--migrate",env=env)
+            server=ThreadingHTTPServer(("127.0.0.1",mock_port),fixture.Handler)
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            log=open(Path(temp)/"services.log","w+")
+            def launch(dll):
+                p=subprocess.Popen(["dotnet",str(dll)],env=env,stdout=log,stderr=log)
+                processes.append(p)
+                return p
+            launch(api)
+            wait(ready,"API startup")
+            worker_process=launch(worker)
+            password="Synthetic-G09-Password-2026!"
+            tokens={}
+            for name in ("owner","other","third","admin"):
+                email=f"g09-{name}@example.test"
+                check("register "+name,request("POST","/api/auth/register",{"email":email,"password":password})[0]==201)
+                if name=="admin":
+                    sql(f"INSERT INTO user_roles(user_id,role_name) SELECT id,'admin' FROM users WHERE email_normalized='{email.upper()}'")
+                status,body=request("POST","/api/auth/login",{"email":email,"password":password})
+                check("login "+name,status==200)
+                tokens[name]=body["accessToken"]
+            owner,other,admin=(tokens[k] for k in ("owner","other","admin"))
+            status,openapi=request("GET","/openapi/v1.json")
+            for path,method in [("/api/admin/review","get"),("/api/admin/submissions/{id}","get"),
+                ("/api/admin/submissions/{id}/decision","patch"),("/api/admin/road-issues/{id}","patch"),
+                ("/api/submissions/{id}/media","post"),("/api/notifications","get"),("/api/notifications/{id}/read","patch")]:
+                check("OpenAPI "+path,status==200 and bool(openapi["paths"].get(path,{}).get(method,{}).get("security")))
+            for token,expected in [(None,401),(owner,403),(other,403)]:
+                check("admin list authorization "+str(expected),request("GET","/api/admin/review",token=token)[0]==expected)
+                check("admin detail authorization "+str(expected),request("GET","/api/admin/submissions/"+str(uuid.uuid4()),token=token)[0]==expected)
+                check("admin decision authorization "+str(expected),request("PATCH","/api/admin/submissions/"+str(uuid.uuid4())+"/decision",{"type":"reject","reason":"test"},token,"x")[0]==expected)
+                check("resolve authorization "+str(expected),request("PATCH","/api/admin/road-issues/"+str(uuid.uuid4()),{"reason":"test"},token,"x")[0]==expected)
+            for path,method,body in [("/api/notifications","GET",None),("/api/notifications/"+str(uuid.uuid4())+"/read","PATCH",None),
+                ("/api/submissions/"+str(uuid.uuid4())+"/media","POST",None)]:
+                check("member route requires login "+path,request(method,path,body)[0]==401)
+            image=fixture_png = None
+            # Reuse the synthetic PNG generator without executing the G08 suite.
+            import struct,zlib
+            def png(seed):
+                def chunk(kind,data): return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
+                pixels=b"".join(b"\0"+bytes((seed%256,100,130))*100 for _ in range(100))
+                return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",100,100,8,2,0,0,0))+chunk(b"tEXt",b"Comment\0PRIVATE-EXIF-MARKER")+chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b"")
+            def upload(token,seed,lat=41.0082,lon=28.9784,sub=None,key=None):
+                boundary="test"+uuid.uuid4().hex
+                fields={} if sub else {"captureSource":"camera","locationSource":"gps","latitude":str(lat),"longitude":str(lon),
+                    "accuracyMeters":"5","measuredAt":datetime.now(timezone.utc).isoformat()}
+                data=b""
+                for k,v in fields.items():
+                    data+=f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
+                data+=f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.png\"\r\nContent-Type: image/png\r\n\r\n".encode()+png(seed)+f"\r\n--{boundary}--\r\n".encode()
+                return request("POST",f"/api/submissions/{sub}/media" if sub else "/api/submissions",token=token,
+                  key=key or uuid.uuid4().hex,raw=data,content_type="multipart/form-data; boundary="+boundary)
+            def submitted(token,seed,lat=41.0082,lon=28.9784):
+                status,body=upload(token,seed,lat,lon)
+                check("upload "+str(seed),status==202)
+                sid=body["submissionId"]
+                wait(lambda: sql(f"SELECT processing_status FROM submissions WHERE id='{sid}'")=="Succeeded","analysis "+sid)
+                return sid
+            def decision(sid,body,key=None):
+                return request("PATCH",f"/api/admin/submissions/{sid}/decision",body,admin,key or uuid.uuid4().hex)
+            sid=submitted(owner,1)
+            status,detail=request("GET",f"/api/admin/submissions/{sid}",token=admin)
+            check("detail media and detections",status==200 and detail["mediaVersions"][0]["analyses"][0]["detections"])
+            check("review search pagination",request("GET",f"/api/admin/review?filter=review&search={sid}&page=1&pageSize=1",token=admin)[1]["total"]==1)
+            check("reason mandatory",decision(sid,{"type":"reject","reason":" "})[0]==400)
+            crop_id=sql(f"SELECT id FROM media_assets WHERE submission_id='{sid}' AND kind='public-crop'")
+            check("unapproved crop hidden",request("GET","/api/reports/map")[1]==[] and
+                  request("GET",f"/api/media/crops/{crop_id}")[0]==404)
+            check("raw requires login",request("GET",f"/api/submissions/{sid}/media/1")[0]==401)
+            check("admin raw access",request("GET",f"/api/submissions/{sid}/media/1",token=admin)[0]==200)
+            check("other raw forbidden",request("GET",f"/api/submissions/{sid}/media/1",token=other)[0]==404)
+            st,approved=request("POST",f"/api/admin/submissions/{sid}/approve",{"reason":"privacy checked"},admin,"approve-one")
+            check("approve",st==200)
+            issue,report=approved["roadIssueId"],approved["reportId"]
+            status,public=request("GET",f"/api/reports/{report}")
+            check("public safe fields",status==200 and public["confirmingUsers"]==1 and public["density"]==1 and
+                  not any(x in json.dumps(public).lower() for x in ("email","storage","exif","private","@")))
+            crop_status,crop=request("GET","/api/media/crops/"+public["safeMediaAssetId"])
+            check("clean public crop",crop_status==200 and b"PRIVATE-EXIF-MARKER" not in crop and b"Comment" not in crop)
+            check("map active unique",len(request("GET","/api/reports/map")[1])==1)
+            linked=submitted(other,2)
+            matches=request("GET",f"/api/submissions/{linked}/matches",token=other)[1]
+            check("candidate exists",bool(matches["candidates"]))
+            version=matches["candidateListVersion"]
+            match_body={"candidateListVersion":version,"decisionKind":"selected","selectedRoadIssueId":issue}
+            check("other cannot decide",request("POST",f"/api/submissions/{linked}/match-decision",match_body,owner,"wrong")[0]==404)
+            check("link via user",request("POST",f"/api/submissions/{linked}/match-decision",match_body,other,"match-one")[0]==200)
+            check("repeat match",request("POST",f"/api/submissions/{linked}/match-decision",match_body,other,"match-one")[0]==200)
+            check("distinct observers",request("GET",f"/api/reports/{report}")[1]["confirmingUsers"]==2)
+            now=datetime.now(timezone.utc).isoformat()
+            confirmation={"latitude":41.0082,"longitude":28.9784,"accuracyMeters":5,"measuredAt":now,"locationSource":"gps"}
+            check("independent confirmation",request("POST",f"/api/road-issues/{issue}/confirmations",confirmation,other,"independent")[0]==200)
+            reject={"type":"reject","reason":"synthetic review"}
+            check("reject linked",decision(linked,reject,"reject-one")[0]==200)
+            check("reject replay",decision(linked,reject,"reject-one")[0]==200)
+            check("key conflict",decision(linked,{"type":"request_rephoto","reason":"different"},"reject-one")[0]==409)
+            check("F03 independent preserved",request("GET",f"/api/reports/{report}")[1]["confirmingUsers"]==2)
+            linked2=submitted(other,3)
+            matches=request("GET",f"/api/submissions/{linked2}/matches",token=other)[1]
+            check("second match",request("POST",f"/api/submissions/{linked2}/match-decision",
+                {"candidateListVersion":matches["candidateListVersion"],"decisionKind":"selected","selectedRoadIssueId":issue},other,"match-two")[0]==200)
+            check("unlink",decision(linked2,{"type":"unlink_issue","reason":"different pothole"},"unlink-one")[0]==200)
+            check("unlink replay",decision(linked2,{"type":"unlink_issue","reason":"different pothole"},"unlink-one")[0]==200)
+            third=tokens["third"]
+            linked3=submitted(third,9)
+            m=request("GET",f"/api/submissions/{linked3}/matches",token=third)[1]
+            check("stale admin link rejected",decision(linked3,{"type":"link_issue","reason":"same","targetRoadIssueId":issue,
+                "candidateListVersion":m["candidateListVersion"]+1})[0]==409)
+            link={"type":"link_issue","reason":"same","targetRoadIssueId":issue,"candidateListVersion":m["candidateListVersion"]}
+            check("admin link",decision(linked3,link,"admin-link")[0]==200)
+            check("admin link replay",decision(linked3,link,"admin-link")[0]==200)
+            check("linked counts once",request("GET",f"/api/reports/{report}")[1]["confirmingUsers"]==3)
+            check("unlink removes sole contribution",decision(linked3,{"type":"unlink_issue","reason":"separate"})[0]==200 and
+                  request("GET",f"/api/reports/{report}")[1]["confirmingUsers"]==2)
+            check("upload without request denied",upload(owner,10,sub=sid)[0]==409)
+            inbox=request("GET","/api/notifications",token=other)[1]
+            check("inbox kinds",{"analysis-result","match-request"}.issubset({n["kind"] for n in inbox}))
+            check("stale match invalid",any(n["kind"]=="match-request" and n["invalid"] for n in inbox))
+            nid=inbox[0]["id"]
+            check("other cannot read inbox",request("PATCH",f"/api/notifications/{nid}/read",token=owner)[0]==404)
+            check("read and repeat",all(request("PATCH",f"/api/notifications/{nid}/read",token=other)[0]==200 for _ in range(2)))
+            # Hold a real worker's old analysis while a new version is accepted.
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            status,body=upload(owner,4,40.5,29.5)
+            check("held upload",status==202)
+            race=body["submissionId"]; gated.add(race)
+            os.kill(worker_process.pid,signal.SIGCONT)
+            check("old analysis entered",gate_entered.wait(15))
+            retake={"type":"request_rephoto","reason":"blurry"}
+            check("request retake",decision(race,retake,"retake-one")[0]==200)
+            check("retake replay",decision(race,retake,"retake-one")[0]==200)
+            check("wrong owner retake",upload(other,5,sub=race,key="wrong")[0]==404)
+            check("new media",upload(owner,5,sub=race,key="new-media")[0]==202)
+            check("new media replay",upload(owner,5,sub=race,key="new-media")[0]==200)
+            check("new media conflict",upload(owner,6,sub=race,key="new-media")[0]==409)
+            gate_release.set()
+            wait(lambda: sql(f"SELECT processing_status FROM submissions WHERE id='{race}' AND current_media_version=2")=="Succeeded","new analysis")
+            check("old media retained",sql(f"SELECT count(*) FROM media_assets WHERE submission_id='{race}' AND kind='original'")=="2")
+            check("retake notification",any(n["kind"]=="retake-request" for n in request("GET","/api/notifications",token=owner)[1]))
+            check("location correction",decision(race,{"type":"adjust_location","reason":"pin corrected","latitude":40.51,"longitude":29.51},"move")[0]==200)
+            gate_entered.clear(); gate_release.clear()
+            os.kill(worker_process.pid,signal.SIGSTOP)
+            status,body=upload(owner,12,40.6,29.6)
+            check("held rejection upload",status==202)
+            rejected_id=body["submissionId"]; gated.add(rejected_id)
+            os.kill(worker_process.pid,signal.SIGCONT)
+            check("rejection analysis entered",gate_entered.wait(15))
+            check("reject while processing",decision(rejected_id,{"type":"reject","reason":"invalid"})[0]==200)
+            gate_release.set()
+            wait(lambda: sql(f"SELECT status FROM jobs WHERE submission_id='{rejected_id}'")=="Succeeded","rejected job completed")
+            check("old analysis cannot undo rejection",sql(f"SELECT publication_status||':'||processing_status FROM submissions WHERE id='{rejected_id}'")=="Rejected:Succeeded")
+            # Concurrent admin rejection and user match decision.
+            race2=submitted(other,7)
+            m=request("GET",f"/api/submissions/{race2}/matches",token=other)[1]
+            barrier=threading.Barrier(2)
+            def concurrent_call(fn):
+                barrier.wait()
+                return fn()[0]
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                a=pool.submit(concurrent_call,lambda:decision(race2,{"type":"reject","reason":"race"},"race-reject"))
+                b=pool.submit(concurrent_call,lambda:request("POST",f"/api/submissions/{race2}/match-decision",
+                    {"candidateListVersion":m["candidateListVersion"],"decisionKind":"selected","selectedRoadIssueId":issue},other,"race-match"))
+                results=[a.result(),b.result()]
+            check("admin versus match serialized",results[0]==200 and results[1] in (200,409,422))
+            check("rejected has no contribution",sql(f"SELECT count(*) FROM observation_submission_sources WHERE submission_id='{race2}'")=="0")
+            pending=submitted(third,13)
+            race3=submitted(other,8)
+            m=request("GET",f"/api/submissions/{race3}/matches",token=other)[1]
+            barrier=threading.Barrier(2)
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                a=pool.submit(concurrent_call,lambda:request("PATCH",f"/api/admin/road-issues/{issue}",{"reason":"fixed"},admin,"resolve"))
+                b=pool.submit(concurrent_call,lambda:decision(race3,{"type":"link_issue","reason":"same","targetRoadIssueId":issue,
+                    "candidateListVersion":m["candidateListVersion"]},"race-link"))
+                results=[a.result(),b.result()]
+            check("resolve versus link serialized",results[0]==200 and results[1] in (200,409))
+            check("resolve replay",request("PATCH",f"/api/admin/road-issues/{issue}",{"reason":"fixed"},admin,"resolve")[0]==200)
+            check("resolved hidden",request("GET",f"/api/reports/{report}")[0]==404 and request("GET","/api/reports/map")[1]==[])
+            check("resolved retained",sql(f"SELECT status FROM road_issues WHERE id='{issue}'")=="Resolved")
+            pending_inbox=request("GET","/api/notifications",token=third)[1]
+            check("unanswered request invalid after candidate resolved",any(n["kind"]=="match-request" and
+                  n["payload"].get("submissionId")==pending and n["invalid"] for n in pending_inbox))
+            fresh=submitted(owner,11)
+            st,new=request("POST",f"/api/admin/submissions/{fresh}/approve",{"reason":"privacy checked"},admin,"new-issue")
+            check("new occurrence separate",st==200 and new["roadIssueId"]!=issue)
+            check("new density excludes resolved",request("GET",f"/api/reports/{new['reportId']}")[1]["density"]==1)
+            check("resolved crop hidden",request("GET",f"/api/media/crops/{crop_id}")[0]==404)
+            # Synthetic second active issue at the exact same point verifies distinct issue density.
+            second_issue,second_report=str(uuid.uuid4()),str(uuid.uuid4())
+            sql(f"INSERT INTO road_issues(id,location) SELECT '{second_issue}',location FROM road_issues WHERE id='{new['roadIssueId']}'; "
+                f"INSERT INTO reports(id,road_issue_id,version,visibility,location,safe_media_asset_id,published_at) "
+                f"SELECT '{second_report}','{second_issue}',1,'public',location,safe_media_asset_id,now() FROM reports WHERE id='{new['reportId']}'")
+            check("density counts distinct active issues",request("GET",f"/api/reports/{new['reportId']}")[1]["density"]==2 and
+                  request("GET",f"/api/reports/{second_report}")[1]["density"]==2)
+            check("audit written",int(sql("SELECT count(*) FROM audit_logs WHERE actor_user_id IS NOT NULL"))>=6)
+            # A decision that archives a RoadIssue must release every other submission linked to it.
+            def approve(sub,key): return request("POST",f"/api/admin/submissions/{sub}/approve",{"reason":"privacy checked"},admin,key)
+            def inbox(token): return request("GET","/api/notifications",token=token)[1]
+            def confirm(token,target,lat): return request("POST",f"/api/road-issues/{target}/confirmations",{"latitude":lat,"longitude":30.1,
+                "accuracyMeters":5,"measuredAt":datetime.now(timezone.utc).isoformat(),"locationSource":"gps"},token,uuid.uuid4().hex)[0]
+            def link_to(token,sub,target):
+                listed=request("GET",f"/api/submissions/{sub}/matches",token=token)[1]
+                return request("POST",f"/api/submissions/{sub}/match-decision",{"candidateListVersion":listed["candidateListVersion"],
+                    "decisionKind":"selected","selectedRoadIssueId":target},token,uuid.uuid4().hex)[0]
+            def returned(token,sub): return sum(n["payload"].get("outcome")=="ReturnedToReview" and n["payload"]["submissionId"]==sub for n in inbox(token))
+            state="SELECT publication_status||':'||match_status||':'||(linked_road_issue_id IS NULL) FROM submissions WHERE id='%s'"
+            for index,kind in enumerate(("reject","request_rephoto","unlink_issue")):
+                lat=42.1+index
+                creator=submitted(owner,20+index*3,lat,30.1)
+                shared=approve(creator,f"shared-{kind}")[1]
+                first=submitted(other,21+index*3,lat,30.1); second=submitted(third,22+index*3,lat,30.1)
+                check(kind+" setup links",link_to(other,first,shared["roadIssueId"])==200 and link_to(third,second,shared["roadIssueId"])==200)
+                check(kind+" setup published link",approve(first,f"first-{kind}")[0]==200)
+                check(kind+" setup independent",confirm(other,shared["roadIssueId"],lat)==200)
+                body={"type":kind,"reason":"creator only reason"}
+                check(kind+" creator and replay",decision(creator,body,f"creator-{kind}")[0]==200 and decision(creator,body,f"creator-{kind}")[0]==200)
+                check(kind+" shared issue hidden",request("GET",f"/api/reports/{shared['reportId']}")[0]==404)
+                check(kind+" linked released",sql(state%first)==sql(state%second)=="Review:NotChecked:true")
+                check(kind+" released crop private",sql(f"SELECT count(*) FROM media_assets WHERE submission_id='{first}' AND visibility='public-approved'")=="0")
+                check(kind+" owners notified once",returned(other,first)==1 and returned(third,second)==1)
+                check(kind+" reason not sent to others","creator only reason" not in json.dumps(inbox(other)+inbox(third)))
+                check(kind+" release audited",sql(f"SELECT count(*) FROM audit_logs WHERE entity_id='{first}' AND action='linked_issue_archived'")=="1")
+                check(kind+" independent evidence kept",sql(f"SELECT count(*) FROM observations WHERE road_issue_id='{shared['roadIssueId']}'")=="1")
+                st,again=approve(first,f"again-{kind}")
+                check(kind+" pothole returns on approval",st==200 and again["roadIssueId"]!=shared["roadIssueId"] and
+                      request("GET",f"/api/reports/{again['reportId']}")[1]["confirmingUsers"]==1)
+                check(kind+" second approval recorded",sql(f"SELECT count(*) FROM audit_logs WHERE entity_id='{first}' AND action LIKE 'approve-%'")=="2" and
+                      sum(n["payload"].get("roadIssueId")==again["roadIssueId"] for n in inbox(other))==1)
+                check(kind+" next one is asked to match",approve(second,f"second-{kind}")[0]==409 and
+                      link_to(third,second,again["roadIssueId"])==200 and approve(second,f"second-ok-{kind}")[0]==200 and
+                      request("GET",f"/api/reports/{again['reportId']}")[1]["confirmingUsers"]==2)
+            # The first report's old observation survives when its owner also confirmed independently; publishing again must still work.
+            solo=submitted(owner,40,46.1,30.1); old=approve(solo,"solo-one")[1]
+            check("solo independent",confirm(owner,old["roadIssueId"],46.1)==200)
+            check("solo unlink",decision(solo,{"type":"unlink_issue","reason":"separate"})[0]==200)
+            st,body=approve(solo,"solo-two")
+            if st==409: # the shown list changed, so the owner first confirms the empty list (ADR-008)
+                check("solo empty list confirmed",request("POST",f"/api/submissions/{solo}/match-decision",
+                    {"candidateListVersion":body["candidateListVersion"],"decisionKind":"none"},owner,"solo-none")[0]==200)
+                st,body=approve(solo,"solo-three")
+            check("solo published again",st==200)
+            print(f"G09_RESULT {checks}/{checks}",flush=True)
+            for p in processes: p.terminate()
+            for p in processes: p.wait(timeout=10)
+            processes.clear()
+            log.close()
+    finally:
+        gate_release.set()
+        for p in processes:
+            p.kill()
+            p.wait()
+        if server: server.shutdown(); server.server_close()
+        subprocess.run(["dropdb","-h","localhost","--if-exists",db],check=False)
+
+if __name__=="__main__": main()

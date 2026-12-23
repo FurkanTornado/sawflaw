@@ -82,7 +82,8 @@ builder.Services.Configure<FormOptions>(options =>
 
 builder.Services.AddSingleton(locationPolicy);
 builder.Services.AddSingleton(dataSource);
-builder.Services.AddSingleton<ISawFlawStore, PostgresSawFlawStore>();
+builder.Services.AddSingleton<PostgresSawFlawStore>();
+builder.Services.AddSingleton<ISawFlawStore>(sp => sp.GetRequiredService<PostgresSawFlawStore>());
 builder.Services.AddSingleton(mediaValidationOptions);
 builder.Services.AddSingleton<IMediaValidator, ImageSignatureValidator>();
 builder.Services.AddSingleton(new PrivateMediaStorageHolder(mediaStorage));
@@ -886,6 +887,8 @@ api.MapPost("/admin/submissions/{submissionId:guid}/approve", async (
     .RequireAuthorization("admin")
     .WithTags("Admin")
     .WithSummary("Approve and publish a submission's EXIF-free crop and road issue under ADR-006 lock and ADR-009 privacy gate.");
+
+ReviewEndpoints.Map(api);
 
 api.MapGet("/admin/users", async (ISawFlawStore store, CancellationToken ct) => Results.Ok(await store.GetUsersForAdminAsync(ct)))
     .RequireAuthorization("admin")
