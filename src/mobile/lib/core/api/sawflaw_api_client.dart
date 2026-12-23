@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -74,6 +75,23 @@ abstract interface class SawFlawApi {
   Future<PublicReport> getPublicReport(String reportId);
   Future<List<OwnedSubmission>> getMySubmissions();
   Future<OwnedSubmission> getMySubmission(String submissionId);
+  Future<MatchList> getMatches(String submissionId);
+  Future<void> decideMatch(
+    String submissionId,
+    int version,
+    String? roadIssueId,
+    String key,
+  );
+  Future<List<InboxNotification>> getNotifications();
+  Future<void> readNotification(String id);
+  Future<void> uploadRephoto(String submissionId, XFile photo, String key);
+  Future<List<NearbyIssue>> getNearby(
+    double latitude,
+    double longitude,
+    double accuracy,
+    DateTime measuredAt,
+  );
+  Future<void> confirmIssue(String id, GpsMeasurement measurement, String key);
   Future<UploadReceipt> uploadPhoto({
     required XFile photo,
     required String idempotencyKey,
@@ -166,6 +184,158 @@ class SawFlawApiClient implements SawFlawApi {
 
   @override
   Future<void> signOut() => _tokenStore.clear();
+
+  Future<http.Response> _get(String path) async {
+    final response = await _http.get(
+      _uri(path),
+      headers: await _headers(authenticated: true),
+    );
+    if (response.statusCode != 200) _throwFor(response);
+    return response;
+  }
+
+  @override
+  Future<MatchList> getMatches(String submissionId) async => MatchList.fromJson(
+    _decodeObject((await _get('/api/submissions/$submissionId/matches')).body),
+  );
+
+  @override
+  Future<void> decideMatch(
+    String submissionId,
+    int version,
+    String? roadIssueId,
+    String key,
+  ) async {
+    final response = await _http.post(
+      _uri('/api/submissions/$submissionId/match-decision'),
+      headers: {
+        ...await _headers(authenticated: true),
+        'content-type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: jsonEncode({
+        'candidateListVersion': version,
+        'decisionKind': roadIssueId == null ? 'none' : 'selected',
+        'selectedRoadIssueId': roadIssueId,
+      }),
+    );
+    if (response.statusCode == 409 &&
+        _decodeObject(response.body)['errorCode'] == 'stale_candidate_list') {
+      throw const SawFlawApiException(
+        'Aday listesi değişti. Güncel listeyi yeniden değerlendir.',
+        statusCode: 409,
+      );
+    }
+    if (response.statusCode != 200) _throwFor(response);
+  }
+
+  @override
+  Future<List<InboxNotification>> getNotifications() async {
+    final decoded = jsonDecode((await _get('/api/notifications')).body);
+    if (decoded is! List) {
+      throw const SawFlawApiException('Bildirim yanıtı okunamadı.');
+    }
+    return decoded
+        .map((item) => InboxNotification.fromJson(_object(item)))
+        .toList();
+  }
+
+  @override
+  Future<void> readNotification(String id) async {
+    final response = await _http.patch(
+      _uri('/api/notifications/$id/read'),
+      headers: {
+        ...await _headers(authenticated: true),
+        'Idempotency-Key': 'read:$id',
+      },
+    );
+    if (response.statusCode != 200) _throwFor(response);
+  }
+
+  @override
+  Future<List<NearbyIssue>> getNearby(
+    double latitude,
+    double longitude,
+    double accuracy,
+    DateTime measuredAt,
+  ) async {
+    final uri = _uri('/api/road-issues/nearby').replace(
+      queryParameters: {
+        'latitude': '$latitude',
+        'longitude': '$longitude',
+        'accuracyMeters': '$accuracy',
+        'locationSource': 'gps',
+        'measuredAt': measuredAt.toUtc().toIso8601String(),
+      },
+    );
+    final response = await _http.get(uri);
+    if (response.statusCode != 200) _throwFor(response);
+    final items = _decodeObject(response.body)['items'];
+    if (items is! List) {
+      throw const SawFlawApiException('Yakın kayıtlar okunamadı.');
+    }
+    return items.map((item) => NearbyIssue.fromJson(_object(item))).toList();
+  }
+
+  @override
+  Future<void> confirmIssue(
+    String id,
+    GpsMeasurement measurement,
+    String key,
+  ) async {
+    final response = await _http.post(
+      _uri('/api/road-issues/$id/confirmations'),
+      headers: {
+        ...await _headers(authenticated: true),
+        'content-type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: jsonEncode({
+        'latitude': measurement.latitude,
+        'longitude': measurement.longitude,
+        'accuracyMeters': measurement.accuracy,
+        'measuredAt': measurement.measuredAt.toUtc().toIso8601String(),
+        'locationSource': 'gps',
+      }),
+    );
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      _throwFor(response);
+    }
+  }
+
+  @override
+  Future<void> uploadRephoto(
+    String submissionId,
+    XFile photo,
+    String key,
+  ) async {
+    final headers = await _headers(authenticated: true);
+    final bytes = await photo.readAsBytes();
+    final type = detectPhotoType(bytes);
+    if (type == null) throw const SawFlawApiException(_unsupportedPhotoMessage);
+    if (bytes.length > maxPhotoUploadBytes) {
+      throw const SawFlawApiException(_photoTooLargeMessage);
+    }
+    final request =
+        http.MultipartRequest(
+            'POST',
+            _uri('/api/submissions/$submissionId/media'),
+          )
+          ..headers.addAll(headers)
+          ..headers['Idempotency-Key'] = key
+          ..files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              bytes,
+              filename: 'photo.${type.subtype}',
+              contentType: type,
+            ),
+          );
+    final response = await http.Response.fromStream(await _http.send(request));
+    if (response.statusCode != 202 && response.statusCode != 200) {
+      _throwFor(response);
+    }
+  }
 
   Future<Map<String, String>> _headers({bool authenticated = false}) async {
     if (!authenticated) {
@@ -299,6 +469,7 @@ class SawFlawApiClient implements SawFlawApi {
       404 => 'İstenen kayıt bulunamadı.',
       409 => _errorMessage(response.body) ?? 'İstek mevcut kayıtla çakışıyor.',
       413 => 'Fotoğraf sunucunun kabul ettiği boyutu aşıyor.',
+      422 => _errorMessage(response.body) ?? 'Konum doğrulanamadı.',
       >= 500 => 'Sunucu şu anda isteği tamamlayamadı (${response.statusCode}).',
       _ => 'İstek tamamlanamadı (${response.statusCode}).',
     };
@@ -308,6 +479,8 @@ class SawFlawApiClient implements SawFlawApi {
   String? _errorMessage(String body) {
     try {
       final value = _decodeObject(body);
+      final locationError = _locationErrorMessages[value['errorCode']];
+      if (locationError != null) return locationError;
       final photoError = _photoErrorMessages[value['errorCode']];
       if (photoError != null) return photoError;
       final error = value['error'] ?? value['title'];
@@ -344,6 +517,167 @@ const _photoErrorMessages = {
       'Fotoğrafın çözünürlüğü çok düşük. Daha net bir fotoğraf seç.',
 };
 
+const _locationErrorMessages = {
+  'proximity_not_live_gps': 'Fotoğrafsız doğrulama için canlı GPS gerekli.',
+  'proximity_invalid_measurement': 'GPS ölçümü geçersiz. Konumunu yeniden al.',
+  'proximity_measured_in_future': 'GPS zamanı geçersiz. Konumunu yeniden al.',
+  'proximity_stale': 'GPS ölçümü eski. Konumunu yeniden al.',
+  'proximity_too_inaccurate':
+      'GPS yeterince hassas değil. Açık bir alanda yeniden dene.',
+  'proximity_too_far': 'Bu çukura doğrulama için yeterince yakın değilsin.',
+};
+
+/// Aynı işlem belirsiz bir ağ hatasından sonra aynı anahtarı kullanır.
+class WriteKeys {
+  final _keys = <String, String>{};
+  String forOperation(String operation) => _keys.putIfAbsent(operation, () {
+    final random = Random.secure();
+    return base64UrlEncode(
+      List<int>.generate(24, (_) => random.nextInt(256)),
+    ).replaceAll('=', '');
+  });
+  void complete(String operation) => _keys.remove(operation);
+}
+
+class GpsMeasurement {
+  const GpsMeasurement(
+    this.latitude,
+    this.longitude,
+    this.accuracy,
+    this.measuredAt,
+  );
+  final double latitude, longitude, accuracy;
+  final DateTime measuredAt;
+}
+
+class MatchCandidate {
+  const MatchCandidate({
+    required this.roadIssueId,
+    required this.latitude,
+    required this.longitude,
+    this.distanceMeters,
+    this.observerCount = 0,
+    this.safeMediaAssetId,
+  });
+  final String roadIssueId;
+  final double latitude, longitude;
+  final double? distanceMeters;
+  final int observerCount;
+  final String? safeMediaAssetId;
+  factory MatchCandidate.fromJson(Map<String, dynamic> json) => MatchCandidate(
+    roadIssueId: _asString(json['roadIssueId']),
+    latitude: _asDouble(json['latitude']),
+    longitude: _asDouble(json['longitude']),
+    distanceMeters: (json['distanceMeters'] as num?)?.toDouble(),
+    observerCount: (json['observerCount'] as num?)?.toInt() ?? 0,
+    safeMediaAssetId: json['safeMediaAssetId'] as String?,
+  );
+}
+
+class MatchList {
+  const MatchList(
+    this.version,
+    this.requiresEmptyConfirmation,
+    this.candidates,
+    this.matchStatus,
+  );
+  final int version;
+  final bool requiresEmptyConfirmation;
+  final List<MatchCandidate> candidates;
+  final String matchStatus;
+  factory MatchList.fromJson(Map<String, dynamic> json) => MatchList(
+    _asInt(json['candidateListVersion']),
+    json['requiresEmptyConfirmation'] == true,
+    (json['candidates'] as List)
+        .take(3)
+        .map((e) => MatchCandidate.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    _asString(json['matchStatus']),
+  );
+}
+
+class NearbyIssue {
+  const NearbyIssue(
+    this.roadIssueId,
+    this.reportId,
+    this.latitude,
+    this.longitude,
+    this.distanceMeters,
+    this.observerCount,
+    this.canConfirm,
+  );
+  final String roadIssueId;
+  final String? reportId;
+  final double latitude, longitude, distanceMeters;
+  final int observerCount;
+  final bool canConfirm;
+  factory NearbyIssue.fromJson(Map<String, dynamic> json) => NearbyIssue(
+    _asString(json['roadIssueId']),
+    json['reportId'] as String?,
+    _asDouble(json['latitude']),
+    _asDouble(json['longitude']),
+    _asDouble(json['distanceMeters']),
+    (json['observerCount'] as num?)?.toInt() ?? 0,
+    json['canConfirmWithoutPhoto'] == true,
+  );
+}
+
+class InboxNotification {
+  const InboxNotification(
+    this.id,
+    this.kind,
+    this.payload,
+    this.invalid,
+    this.readAt,
+  );
+  final String id, kind;
+  final Map<String, dynamic> payload;
+  final bool invalid;
+  final DateTime? readAt;
+  String? get submissionId => payload['submissionId'] as String?;
+  String? get invalidReason => invalid
+      ? 'Eşleşme listesi veya başvuru durumu değişti; bu istek artık yanıtlanamaz.'
+      : null;
+  String get description {
+    if (invalid) return invalidReason!;
+    if (payload['outcome'] == 'ReturnedToReview') {
+      return 'Bağlı olduğun kayıt kapandı, başvurun yeniden inceleniyor.';
+    }
+    return switch (kind) {
+      'match-request' => 'Benzer çukur için eşleşme onayın gerekiyor.',
+      'retake-request' =>
+        'Yeni fotoğraf isteniyor.${payload['reason'] is String ? ' ${payload['reason']}' : ''}',
+      'analysis-result' => switch (payload['action'] ?? payload['outcome']) {
+        'reject' => 'Başvurun uygun bulunmadı.',
+        'Published' || 'Detected' => 'Analiz sonucu hazır.',
+        'NoDetection' ||
+        'LowConfidence' ||
+        'InvalidQuality' ||
+        'ManualReview' => 'Başvurun incelemeye alındı.',
+        _ => 'Başvurunun analiz durumu güncellendi.',
+      },
+      _ => 'Bildirim durumu güncellendi.',
+    };
+  }
+
+  String get title => switch (kind) {
+    'match-request' => 'Eşleşme onayın gerekiyor',
+    'retake-request' => 'Yeni fotoğraf gerekli',
+    'analysis-result' => 'Analiz sonucu',
+    _ => 'Bildirim',
+  };
+  factory InboxNotification.fromJson(Map<String, dynamic> json) =>
+      InboxNotification(
+        _asString(json['id']),
+        _asString(json['kind']),
+        json['payload'] is Map<String, dynamic>
+            ? json['payload'] as Map<String, dynamic>
+            : const {},
+        json['invalid'] == true,
+        DateTime.tryParse('${json['readAt'] ?? ''}'),
+      );
+}
+
 class SawFlawApiException implements Exception {
   const SawFlawApiException(this.message, {this.statusCode});
   final String message;
@@ -359,12 +693,15 @@ class PublicReport {
     required this.latitude,
     required this.longitude,
     required this.publishedAt,
+    this.confirmingUsers = 0,
+    this.density = 1,
   });
   final String id;
   final String roadIssueId;
   final double latitude;
   final double longitude;
   final DateTime publishedAt;
+  final int confirmingUsers, density;
 
   factory PublicReport.fromJson(Map<String, dynamic> json) => PublicReport(
     id: '${json['id']}',
@@ -372,6 +709,8 @@ class PublicReport {
     latitude: _asDouble(json['latitude']),
     longitude: _asDouble(json['longitude']),
     publishedAt: _asDateTime(json['publishedAt']),
+    confirmingUsers: (json['confirmingUsers'] as num?)?.toInt() ?? 0,
+    density: (json['density'] as num?)?.toInt() ?? 1,
   );
 }
 

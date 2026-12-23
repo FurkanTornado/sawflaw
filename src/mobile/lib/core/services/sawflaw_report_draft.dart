@@ -93,6 +93,11 @@ class SawFlawReportDraft {
 
   String get idempotencyKey => _idempotencyKey ??= _newIdempotencyKey();
 
+  Future<Position> readLivePosition() => _locationProvider.currentPosition();
+
+  Future<XFile?> pickRephoto(SawFlawPhotoSource source) =>
+      _photoPicker.pick(source);
+
   Future<XFile?> pickPhoto(SawFlawPhotoSource source) async {
     final picked = await _photoPicker.pick(source);
     if (picked == null) return null;

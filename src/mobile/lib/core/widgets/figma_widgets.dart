@@ -306,7 +306,7 @@ class FigmaPrimaryButton extends StatelessWidget {
   const FigmaPrimaryButton({super.key, required this.label, required this.onPressed, this.icon, this.height = 50});
 
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final Widget? icon;
   final double height;
 
@@ -314,7 +314,7 @@ class FigmaPrimaryButton extends StatelessWidget {
   Widget build(BuildContext context) => SizedBox(
         height: height,
         child: Material(
-          color: SawFlawColors.blue,
+          color: onPressed == null ? SawFlawColors.muted : SawFlawColors.blue,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             key: ValueKey('action-$label'),
@@ -620,7 +620,7 @@ class FigmaBottomNavigation extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    const Text('Bildir', style: TextStyle(fontSize: 10, color: SawFlawColors.muted)),
+                    const Text('Bildir', style: TextStyle(fontSize: 10, height: 1, color: SawFlawColors.muted)),
                   ],
                 ),
               ),

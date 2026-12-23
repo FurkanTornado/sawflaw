@@ -18,6 +18,8 @@ class SawFlawMap extends StatelessWidget {
     this.onMapTap,
     this.onReportTap,
     this.fitReports = false,
+    this.showDensity = false,
+    this.showConfirmations = false,
   });
 
   final SawFlawConfig config;
@@ -32,6 +34,7 @@ class SawFlawMap extends StatelessWidget {
 
   /// İlk açılışta kamerayı tüm kayıtlar görünecek şekilde konumlandırır.
   final bool fitReports;
+  final bool showDensity, showConfirmations;
 
   @override
   Widget build(BuildContext context) => FlutterMap(
@@ -78,13 +81,21 @@ class SawFlawMap extends StatelessWidget {
                     onPressed: onReportTap == null
                         ? null
                         : () => onReportTap!(report),
-                    icon: Icon(
-                      Icons.location_on,
-                      size: 38,
-                      color: report.id == selectedReportId
-                          ? SawFlawColors.amber
-                          : SawFlawColors.blue,
-                    ),
+                    icon: showDensity || showConfirmations
+                        ? CircleAvatar(
+                            radius: 15,
+                            child: Text(
+                              '${showDensity ? report.density : report.confirmingUsers}',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          )
+                        : Icon(
+                            Icons.location_on,
+                            size: 38,
+                            color: report.id == selectedReportId
+                                ? SawFlawColors.amber
+                                : SawFlawColors.blue,
+                          ),
                   ),
                 ),
               ),

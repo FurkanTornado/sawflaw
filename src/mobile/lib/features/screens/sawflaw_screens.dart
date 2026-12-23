@@ -6,7 +6,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../core/api/sawflaw_api_client.dart';
-import '../../core/mock/sawflaw_mock_repository.dart';
 import '../../core/navigation/sawflaw_screen.dart';
 import '../../core/services/sawflaw_report_draft.dart';
 import '../../core/theme/app_theme.dart';
@@ -14,7 +13,7 @@ import '../../core/widgets/figma_widgets.dart';
 import '../../core/widgets/sawflaw_map.dart';
 import '../../core/widgets/sawflaw_dependencies.dart';
 
-const _mock = SyntheticSawFlawRepository();
+part 'connected_flows.dart';
 
 void _go(BuildContext context, SawFlawScreen screen) =>
     Navigator.pushNamed(context, screen.route);
@@ -65,14 +64,20 @@ class SawFlawScreenView extends StatelessWidget {
     SawFlawScreen.photoSource => const PhotoSourceScreen(),
     SawFlawScreen.photoPreview => const PhotoPreviewScreen(),
     SawFlawScreen.submissionPrep => const SubmissionPrepScreen(),
-    SawFlawScreen.analysisResult => const AnalysisResultScreen(),
-    SawFlawScreen.noDetection => const NoDetectionScreen(),
+    SawFlawScreen.analysisResult ||
+    SawFlawScreen.noDetection ||
+    SawFlawScreen.asyncError ||
+    SawFlawScreen.differentIssue ||
+    SawFlawScreen.notEligible ||
+    SawFlawScreen.published ||
+    SawFlawScreen.processingFailed ||
+    SawFlawScreen.matchPending ||
+    SawFlawScreen.resolved => const _UnavailableStatus(),
     SawFlawScreen.locationSelect => const LocationSelectScreen(),
     SawFlawScreen.locationPermissionError => const LocationPermissionScreen(),
     SawFlawScreen.photoReceived => PhotoReceivedScreen(
       receipt: arguments is UploadReceipt ? arguments as UploadReceipt : null,
     ),
-    SawFlawScreen.asyncError => const AsyncErrorScreen(),
     SawFlawScreen.howItWorksOverlay => const HowItWorksOverlayScreen(),
     SawFlawScreen.howItWorks => const HowItWorksScreen(),
     SawFlawScreen.submissionSummary => const SubmissionSummaryScreen(),
@@ -86,7 +91,14 @@ class SawFlawScreenView extends StatelessWidget {
     ),
     SawFlawScreen.notificationReceivedDetail => NotificationDetailScreen(
       review: false,
-      submissionId: arguments is String ? arguments as String : null,
+      submissionId: arguments is InboxNotification
+          ? (arguments as InboxNotification).submissionId
+          : arguments is String
+          ? arguments as String
+          : null,
+      notification: arguments is InboxNotification
+          ? arguments as InboxNotification
+          : null,
     ),
     SawFlawScreen.notificationsReceived => const NotificationsScreen(
       mode: NotificationMode.received,
@@ -101,29 +113,17 @@ class SawFlawScreenView extends StatelessWidget {
     SawFlawScreen.issueDetail => IssueDetailScreen(
       reportId: arguments is String ? arguments as String : null,
     ),
-    SawFlawScreen.confirmContribution => const ConfirmContributionScreen(),
-    SawFlawScreen.matchingDecision => const MatchingDecisionScreen(),
+    SawFlawScreen.confirmContribution => ConfirmContributionScreen(
+      issue: arguments is NearbyIssue ? arguments as NearbyIssue : null,
+    ),
+    SawFlawScreen.matchingDecision => MatchingDecisionScreen(
+      submissionId: arguments is String ? arguments as String : null,
+    ),
     SawFlawScreen.contributionAdded => const ContributionAddedScreen(),
     SawFlawScreen.inbox => const InboxScreen(),
     SawFlawScreen.settings => const SettingsScreen(),
-    SawFlawScreen.differentIssue => const DifferentIssueScreen(),
-    SawFlawScreen.rephotoRequired => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.rephoto,
-    ),
-    SawFlawScreen.notEligible => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.notEligible,
-    ),
-    SawFlawScreen.published => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.published,
-    ),
-    SawFlawScreen.processingFailed => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.failed,
-    ),
-    SawFlawScreen.matchPending => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.matchPending,
-    ),
-    SawFlawScreen.resolved => const SubmissionStatusScreen(
-      kind: SubmissionStatusKind.resolved,
+    SawFlawScreen.rephotoRequired => RephotoScreen(
+      submissionId: arguments is String ? arguments as String : null,
     ),
     SawFlawScreen.densityMap => const MapScreen(kind: MapKind.density),
     SawFlawScreen.contributionsMap => const MapScreen(
@@ -878,7 +878,7 @@ class _ObservationPreview extends StatelessWidget {
       ),
       const SizedBox(height: 4),
       const Text(
-        'Kişisel görüş · risk puanı değildir',
+        'Etiket kaydı API tarafından desteklenmiyor.',
         style: TextStyle(fontSize: 12, color: SawFlawColors.muted),
       ),
       SizedBox(height: tagSpacing),
@@ -895,7 +895,6 @@ class _ObservationPreview extends StatelessWidget {
           Expanded(
             child: _StaticTag(
               label: 'Sürüş riski',
-              selected: true,
               flat: flatTags,
               height: tagHeight,
             ),
@@ -911,14 +910,8 @@ class _ObservationPreview extends StatelessWidget {
 }
 
 class _StaticTag extends StatelessWidget {
-  const _StaticTag({
-    required this.label,
-    this.selected = false,
-    this.flat = false,
-    this.height = 42,
-  });
+  const _StaticTag({required this.label, this.flat = false, this.height = 42});
   final String label;
-  final bool selected;
   final bool flat;
   final double height;
   @override
@@ -926,11 +919,9 @@ class _StaticTag extends StatelessWidget {
     height: height,
     alignment: Alignment.center,
     decoration: BoxDecoration(
-      color: selected ? SawFlawColors.paleBlue : Colors.white,
+      color: Colors.white,
       borderRadius: BorderRadius.circular(12),
-      border: selected || flat
-          ? null
-          : Border.all(color: SawFlawColors.outline),
+      border: flat ? null : Border.all(color: SawFlawColors.outline),
     ),
     child: Text(
       label,
@@ -938,7 +929,7 @@ class _StaticTag extends StatelessWidget {
       style: TextStyle(
         fontSize: 11,
         fontWeight: FontWeight.w600,
-        color: selected ? SawFlawColors.blue : SawFlawColors.muted,
+        color: SawFlawColors.muted,
       ),
     ),
   );
@@ -1023,7 +1014,7 @@ class _StaticNotePreview extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const Text(
-        'Not (isteğe bağlı)',
+        'Not (kullanılamıyor)',
         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
       ),
       SizedBox(height: labelSpacing),
@@ -1035,7 +1026,7 @@ class _StaticNotePreview extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
         ),
         child: Text(
-          hint,
+          'API henüz not kaydetmeyi desteklemiyor.',
           style: const TextStyle(fontSize: 12, color: SawFlawColors.muted),
         ),
       ),
@@ -1939,7 +1930,7 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
         ),
         FigmaPrimaryButton(
           label: 'Fotoğrafı gönder',
-          onPressed: _submit,
+          onPressed: _sending ? null : _submit,
           height: 56 * scale,
         ),
         if (_sending) const Center(child: CircularProgressIndicator()),
@@ -2203,134 +2194,6 @@ class NotificationsScreen extends StatefulWidget {
   State<NotificationsScreen> createState() => _NotificationsScreenState();
 }
 
-class _NotificationsScreenState extends State<NotificationsScreen> {
-  Future<List<OwnedSubmission>?>? _future;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _future ??= _load();
-  }
-
-  Future<List<OwnedSubmission>?> _load() async {
-    final api = SawFlawDependencies.of(context).api;
-    if (!await api.hasSession()) return null;
-    return api.getMySubmissions();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FigmaPage(
-      title: 'Bildirimlerim',
-      subtitle: 'Oluşturduğun gönderimler ve sunucu durumları',
-      showBack: false,
-      bottomNavigation: true,
-      activeTab: SawFlawTab.history,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _FilterTab(
-                label: 'Tümü',
-                selected: widget.mode == NotificationMode.all,
-                onTap: () => _go(context, SawFlawScreen.notificationsAll),
-              ),
-            ),
-            const SizedBox(width: 7),
-            Expanded(
-              child: _FilterTab(
-                label: 'Alındı',
-                selected: widget.mode == NotificationMode.received,
-                onTap: () => _go(context, SawFlawScreen.notificationsReceived),
-              ),
-            ),
-            const SizedBox(width: 7),
-            Expanded(
-              child: _FilterTab(
-                label: 'İnceleme',
-                selected: widget.mode == NotificationMode.review,
-                onTap: () => _go(context, SawFlawScreen.notificationsReview),
-              ),
-            ),
-          ],
-        ),
-        FutureBuilder<List<OwnedSubmission>?>(
-          future: _future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(20),
-                  child: CircularProgressIndicator(),
-                ),
-              );
-            }
-            if (snapshot.hasError) {
-              return _InlineLoadError(
-                message: 'Gönderimlerin alınamadı.',
-                onRetry: () => setState(() => _future = _load()),
-              );
-            }
-            final items = snapshot.data;
-            if (items == null) {
-              return _SignedOutPrompt(
-                onTap: () => _go(context, SawFlawScreen.signIn),
-              );
-            }
-            final filtered = switch (widget.mode) {
-              NotificationMode.all => items,
-              NotificationMode.received =>
-                items
-                    .where(
-                      (item) =>
-                          item.processingStatus.toLowerCase() == 'queued' ||
-                          item.processingStatus.toLowerCase() == 'processing',
-                    )
-                    .toList(),
-              NotificationMode.review =>
-                items
-                    .where(
-                      (item) =>
-                          item.publicationStatus.toLowerCase() == 'review',
-                    )
-                    .toList(),
-            };
-            if (filtered.isEmpty) {
-              return const _EmptyState(message: 'Bu durumda gönderim yok.');
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '${filtered.length} gönderim',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: SawFlawColors.muted,
-                  ),
-                ),
-                for (final item in filtered)
-                  _NotificationCard(
-                    item: item,
-                    onTap: () => Navigator.pushNamed(
-                      context,
-                      SawFlawScreen.notificationReceivedDetail.route,
-                      arguments: item.id,
-                    ),
-                  ),
-                const FigmaInfoBox(
-                  title: 'Gönderim durumu',
-                  message:
-                      'Analiz ve yayın durumu sunucudan okunur; uygulama içi bildirim kutusu ayrı bir akıştır.',
-                ),
-              ],
-            );
-          },
-        ),
-      ],
-    );
-  }
-}
-
 class _FilterTab extends StatelessWidget {
   const _FilterTab({
     required this.label,
@@ -2364,144 +2227,30 @@ class _FilterTab extends StatelessWidget {
   );
 }
 
-class _NotificationCard extends StatelessWidget {
-  const _NotificationCard({required this.item, required this.onTap});
-  final OwnedSubmission item;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(16),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            const FigmaPhoto(width: 62, height: 62),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '#${_shortId(item.id)}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: SawFlawColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    _publicationLabel(item.publicationStatus),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    _submissionStatus(item),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: SawFlawColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  FigmaStatusChip(
-                    _publicationLabel(item.publicationStatus),
-                    background: _isPublished(item)
-                        ? SawFlawColors.paleGreen
-                        : SawFlawColors.paleBlue,
-                    foreground: _isPublished(item)
-                        ? SawFlawColors.green
-                        : SawFlawColors.blue,
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right, color: SawFlawColors.muted),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
 class NotificationDetailScreen extends StatelessWidget {
   const NotificationDetailScreen({
     super.key,
     required this.review,
     this.submissionId,
+    this.notification,
   });
   final bool review;
   final String? submissionId;
+  final InboxNotification? notification;
   @override
   Widget build(BuildContext context) {
     if (submissionId != null) {
-      return _RemoteSubmissionDetail(submissionId: submissionId!);
+      return _RemoteSubmissionDetail(
+        submissionId: submissionId!,
+        notification: notification,
+      );
     }
-    final status = review ? 'İnceleme bekliyor' : 'Değerlendiriliyor';
     return FigmaPage(
       title: 'Bildirim detayı',
-      children: [
-        FigmaCard(
-          child: Row(
-            children: [
-              const FigmaPhoto(width: 88, height: 88),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    FigmaStatusChip(
-                      review ? 'İnceleme' : 'Alındı',
-                      background: review
-                          ? SawFlawColors.paleAmber
-                          : SawFlawColors.paleBlue,
-                      foreground: review
-                          ? SawFlawColors.amber
-                          : SawFlawColors.blue,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Çukur bildirimi #${review ? 'SF-001' : 'SF-002'}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      review ? 'Örnek Cadde' : 'Örnek Sokak',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: SawFlawColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        _DetailRow(
-          label: 'Konum',
-          value: review ? 'Örnek Cadde' : 'Örnek Sokak',
-        ),
-        _DetailRow(
-          label: 'Tespit',
-          value: review ? 'Kontrol / inceleme sürüyor' : 'Sunucuda işleniyor',
-        ),
-        _DetailRow(
-          label: 'Gözlem',
-          value: review ? 'Kullanıcı görüşü' : 'İsteğe bağlı',
-        ),
-        const _DetailRow(label: 'Oluşturulma', value: 'Örnek tarih, 14:30'),
+      children: const [
         FigmaInfoBox(
-          title: status,
-          message: review
-              ? 'Kayıt yalnızca sana görünür; inceleme sürüyor.'
-              : 'Fotoğraf saklandı; analiz arka planda.',
-        ),
-        FigmaPrimaryButton(
-          label: 'Bildirimlerime dön',
-          onPressed: () => Navigator.maybePop(context),
+          title: 'Kayıt seçilmedi',
+          message: 'Bildirim kutundan bir başvuru seç.',
         ),
       ],
     );
@@ -2509,8 +2258,12 @@ class NotificationDetailScreen extends StatelessWidget {
 }
 
 class _RemoteSubmissionDetail extends StatefulWidget {
-  const _RemoteSubmissionDetail({required this.submissionId});
+  const _RemoteSubmissionDetail({
+    required this.submissionId,
+    this.notification,
+  });
   final String submissionId;
+  final InboxNotification? notification;
   @override
   State<_RemoteSubmissionDetail> createState() =>
       _RemoteSubmissionDetailState();
@@ -2557,6 +2310,11 @@ class _RemoteSubmissionDetailState extends State<_RemoteSubmissionDetail> {
       return FigmaPage(
         title: 'Gönderim detayı',
         children: [
+          if (widget.notification != null)
+            FigmaInfoBox(
+              title: widget.notification!.title,
+              message: widget.notification!.description,
+            ),
           FigmaCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2584,6 +2342,15 @@ class _RemoteSubmissionDetailState extends State<_RemoteSubmissionDetail> {
             value: _publicationLabel(item.publicationStatus),
           ),
           _DetailRow(label: 'Eşleşme', value: item.matchStatus),
+          if (item.matchStatus.toLowerCase() == 'awaitinguser')
+            FigmaPrimaryButton(
+              label: 'Eşleşmeyi değerlendir',
+              onPressed: () => Navigator.pushNamed(
+                context,
+                SawFlawScreen.matchingDecision.route,
+                arguments: item.id,
+              ),
+            ),
           _DetailRow(
             label: 'Fotoğraf sürümü',
             value: '${item.currentMediaVersion}',
@@ -2753,13 +2520,15 @@ class _AuthScreenState extends State<AuthScreen> {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Şifre sıfırlama uç noktası henüz hazır değil.',
-                      ),
-                    ),
-                  ),
+                  onPressed: _busy
+                      ? null
+                      : () => ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Şifre sıfırlama uç noktası henüz hazır değil.',
+                            ),
+                          ),
+                        ),
                   child: const Text('Şifremi unuttum'),
                 ),
               ),
@@ -2781,14 +2550,14 @@ class _AuthScreenState extends State<AuthScreen> {
       if (_busy) const Center(child: CircularProgressIndicator()),
       FigmaPrimaryButton(
         label: widget.signUp ? 'Hesap oluştur' : 'Giriş yap',
-        onPressed: _submit,
+        onPressed: _busy ? null : _submit,
       ),
       FigmaSecondaryButton(
         label: widget.signUp
             ? 'Zaten hesabım var · Giriş yap'
             : 'Hesap oluştur',
         onPressed: _busy
-            ? () {}
+            ? null
             : () => _go(
                 context,
                 widget.signUp ? SawFlawScreen.signIn : SawFlawScreen.signUp,
@@ -2853,7 +2622,7 @@ class _MapScreenState extends State<MapScreen> {
       MapKind.active => 'Çözülen çukurlar varsayılan haritada gizli.',
       MapKind.density => 'Yoğunluk, yükleme değil benzersiz çukur sayısıdır.',
       MapKind.contributions =>
-        'Katkı sayıları için hazır API ucu yok; bu görünüm mock.',
+        'Yayımlanmış kayıtlardaki bağımsız doğrulayıcı sayıları.',
     };
     return Scaffold(
       backgroundColor: SawFlawColors.pageCanvas,
@@ -2920,96 +2689,92 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
             Expanded(
-              child: _kind == MapKind.contributions
-                  ? Stack(
-                      children: [
-                        Positioned.fill(
-                          child: SawFlawMap(config: deps.api.config),
+              child: FutureBuilder<List<PublicReport>>(
+                future: _reportsFuture,
+                builder: (context, snapshot) {
+                  final reports = snapshot.data ?? const <PublicReport>[];
+                  final pins =
+                      _kind == MapKind.density || _kind == MapKind.contributions
+                      ? _uniqueIssues(reports)
+                      : reports;
+                  return Stack(
+                    children: [
+                      Positioned.fill(
+                        child: SawFlawMap(
+                          config: deps.api.config,
+                          reports: pins,
+                          showDensity: _kind == MapKind.density,
+                          showConfirmations: _kind == MapKind.contributions,
+                          selectedReportId: _selectedReport?.id,
+                          onReportTap: (report) =>
+                              setState(() => _selectedReport = report),
                         ),
+                      ),
+                      if (snapshot.connectionState != ConnectionState.done)
+                        const Center(
+                          child: Card(
+                            child: Padding(
+                              padding: EdgeInsets.all(14),
+                              child: CircularProgressIndicator(),
+                            ),
+                          ),
+                        )
+                      else if (snapshot.hasError)
+                        _MapNotice(
+                          child: FigmaInfoBox(
+                            title: 'Harita alınamadı',
+                            message: snapshot.error is SawFlawApiException
+                                ? '${snapshot.error}'
+                                : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip yenile.',
+                            color: SawFlawColors.paleAmber,
+                          ),
+                        )
+                      else if (reports.isEmpty)
                         const _MapNotice(
                           child: FigmaInfoBox(
-                            title: 'Katkı verisi yok',
-                            message:
-                                'Bu harita görünümü mock kalıyor; backend henüz katkı sayısı döndürmüyor.',
+                            title: 'Henüz yayımlanmış kayıt yok',
+                            message: 'Harita güncel kamu kayıtlarını gösterir.',
                           ),
                         ),
-                      ],
-                    )
-                  : FutureBuilder<List<PublicReport>>(
-                      future: _reportsFuture,
-                      builder: (context, snapshot) {
-                        final reports = snapshot.data ?? const <PublicReport>[];
-                        final pins = _kind == MapKind.density
-                            ? _uniqueIssues(reports)
-                            : reports;
-                        return Stack(
-                          children: [
-                            Positioned.fill(
-                              child: SawFlawMap(
-                                config: deps.api.config,
-                                reports: pins,
-                                selectedReportId: _selectedReport?.id,
-                                onReportTap: (report) =>
-                                    setState(() => _selectedReport = report),
-                              ),
+                      if (_kind == MapKind.density &&
+                          snapshot.connectionState == ConnectionState.done &&
+                          !snapshot.hasError)
+                        Positioned(
+                          top: 10,
+                          right: 12,
+                          child: Chip(
+                            label: Text(
+                              'Yoğunluk: ${pins.fold<int>(0, (sum, report) => sum + report.density)}',
                             ),
-                            if (snapshot.connectionState !=
-                                ConnectionState.done)
-                              const Center(
-                                child: Card(
-                                  child: Padding(
-                                    padding: EdgeInsets.all(14),
-                                    child: CircularProgressIndicator(),
-                                  ),
-                                ),
-                              )
-                            else if (snapshot.hasError)
-                              _MapNotice(
-                                child: FigmaInfoBox(
-                                  title: 'Harita alınamadı',
-                                  message: snapshot.error is SawFlawApiException
-                                      ? '${snapshot.error}'
-                                      : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip yenile.',
-                                  color: SawFlawColors.paleAmber,
-                                ),
-                              )
-                            else if (reports.isEmpty)
-                              const _MapNotice(
-                                child: FigmaInfoBox(
-                                  title: 'Henüz yayımlanmış kayıt yok',
-                                  message:
-                                      'Harita güncel kamu kayıtlarını gösterir.',
-                                ),
-                              ),
-                            if (_kind == MapKind.density &&
-                                snapshot.connectionState ==
-                                    ConnectionState.done &&
-                                !snapshot.hasError)
-                              Positioned(
-                                top: 10,
-                                right: 12,
-                                child: Chip(
-                                  label: Text(
-                                    '${pins.length} benzersiz aktif kayıt',
-                                  ),
-                                ),
-                              ),
-                            if (snapshot.hasError)
-                              Positioned(
-                                top: 8,
-                                right: 8,
-                                child: TextButton(
-                                  onPressed: () => setState(
-                                    () => _reportsFuture = deps.api
-                                        .getPublicReports(),
-                                  ),
-                                  child: const Text('Yenile'),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
+                          ),
+                        ),
+                      if (_kind == MapKind.contributions &&
+                          selectedReport != null)
+                        Positioned(
+                          top: 10,
+                          right: 12,
+                          child: Chip(
+                            label: Text(
+                              '${selectedReport.confirmingUsers} doğrulayıcı',
+                            ),
+                          ),
+                        ),
+                      if (snapshot.hasError)
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: TextButton(
+                            onPressed: () => setState(
+                              () =>
+                                  _reportsFuture = deps.api.getPublicReports(),
+                            ),
+                            child: const Text('Yenile'),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
             Container(
               width: double.infinity,
@@ -3020,7 +2785,7 @@ class _MapScreenState extends State<MapScreen> {
                 children: [
                   Text(
                     _kind == MapKind.contributions
-                        ? 'MOCK HARİTA'
+                        ? 'BAĞIMSIZ KATKILAR'
                         : 'AKTİF KAMU KAYITLARI',
                     style: const TextStyle(
                       fontSize: 10,
@@ -3114,498 +2879,22 @@ class _MapModePill extends StatelessWidget {
   );
 }
 
-class NearbyIssuesScreen extends StatelessWidget {
-  const NearbyIssuesScreen({super.key});
-  @override
-  Widget build(BuildContext context) => FigmaPage(
-    title: 'Yakınındaki çukurlar',
-    subtitle: 'Konum izni ile yakındaki aktif olaylar.',
-    children: [
-      const FigmaInfoBox(
-        title: 'Aynı çukuru daha önce gördün mü?',
-        message: 'Fotoğraf çekmeden doğrulayabilirsin.',
-      ),
-      for (final issue in _mock.nearbyIssues)
-        _NearbyIssueTile(
-          issue: issue,
-          onTap: () => _go(context, SawFlawScreen.issueDetail),
-        ),
-      const FigmaInfoBox(
-        title: 'Konum belirsizliği',
-        message: 'Mesafe ve konum doğruluğu saha testleriyle belirlenecektir.',
-      ),
-    ],
-  );
-}
-
-class _NearbyIssueTile extends StatelessWidget {
-  const _NearbyIssueTile({required this.issue, required this.onTap});
-  final MockIssue issue;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(16),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(15),
-        child: Row(
-          children: [
-            Container(
-              width: 54,
-              height: 54,
-              decoration: BoxDecoration(
-                color: SawFlawColors.paleAmber,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(
-                Icons.warning_amber_rounded,
-                color: SawFlawColors.amber,
-              ),
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    issue.location,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Aktif · örnek konum',
-                    style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    '${issue.verifierCount} doğrulayıcı • Detaya git ›',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: SawFlawColors.blue,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-class IssueDetailScreen extends StatelessWidget {
-  const IssueDetailScreen({super.key, this.reportId});
-  final String? reportId;
-
-  @override
-  Widget build(BuildContext context) {
-    if (reportId != null) return _RemoteIssueDetail(reportId: reportId!);
-    return FigmaPage(
-      title: 'Çukur detayı',
-      subtitle: 'Yalnızca yayımlanmış fiziksel olay bilgisi.',
-      children: [
-        const SizedBox(height: 2),
-        const FigmaSchematicMap(height: 300),
-        const FigmaCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Örnek Cadde · Aktif',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              SizedBox(height: 8),
-              Text('Bağımsız doğrulayıcı: 3', style: TextStyle(fontSize: 12)),
-              SizedBox(height: 4),
-              Text(
-                'Bu sayı fotoğraf yükleme sayısı değildir.',
-                style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-              ),
-              SizedBox(height: 9),
-              FigmaStatusChip('Örnek veri / prototip'),
-            ],
-          ),
-        ),
-        const Text(
-          'Bu çukuru sen de gördün mü?',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-        ),
-        const Text(
-          'Yalnızca aynı fiziksel çukursa doğrula. Kendi kaydını yeniden doğrulayamazsın.',
-          style: TextStyle(fontSize: 12, color: SawFlawColors.muted),
-        ),
-        FigmaPrimaryButton(
-          label: 'Ben de gördüm',
-          onPressed: () => _go(context, SawFlawScreen.confirmContribution),
-        ),
-      ],
-    );
-  }
-}
-
-class _RemoteIssueDetail extends StatefulWidget {
-  const _RemoteIssueDetail({required this.reportId});
-  final String reportId;
-
-  @override
-  State<_RemoteIssueDetail> createState() => _RemoteIssueDetailState();
-}
-
-class _RemoteIssueDetailState extends State<_RemoteIssueDetail> {
-  Future<PublicReport>? _future;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _future ??= SawFlawDependencies.of(
-      context,
-    ).api.getPublicReport(widget.reportId);
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<PublicReport>(
-    future: _future,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return FigmaPage(
-          title: 'Çukur detayı',
-          children: const [Center(child: CircularProgressIndicator())],
-        );
-      }
-      if (snapshot.hasError) {
-        return FigmaPage(
-          title: 'Çukur detayı',
-          children: [
-            FigmaInfoBox(
-              title: 'Kayıt alınamadı',
-              message: '${snapshot.error}',
-              color: SawFlawColors.paleAmber,
-            ),
-            FigmaPrimaryButton(
-              label: 'Geri dön',
-              onPressed: () => Navigator.maybePop(context),
-            ),
-          ],
-        );
-      }
-      final report = snapshot.data!;
-      return FigmaPage(
-        title: 'Çukur detayı',
-        subtitle: 'Yayımlanmış kamu kaydı.',
-        children: [
-          SizedBox(
-            height: 250,
-            child: SawFlawMap(
-              config: SawFlawDependencies.of(context).api.config,
-              initialCenter: LatLng(report.latitude, report.longitude),
-              initialZoom: 15,
-              reports: [report],
-              selectedReportId: report.id,
-            ),
-          ),
-          FigmaCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Aktif çukur · #${_shortId(report.roadIssueId)}',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Enlem  ${report.latitude.toStringAsFixed(5)}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Boylam  ${report.longitude.toStringAsFixed(5)}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Yayımlanma  ${_shortDate(report.publishedAt)}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          const FigmaInfoBox(
-            title: 'Yakındaki kayıt doğrulaması mock',
-            message:
-                'Sunucu yakınlık denetimi hazır olmadığı için fotoğrafsız katkı bu ekrandan gerçek kayıt oluşturmaz.',
-          ),
-          FigmaPrimaryButton(
-            label: 'Ben de gördüm',
-            onPressed: () => _go(context, SawFlawScreen.confirmContribution),
-          ),
-        ],
-      );
-    },
-  );
-}
-
-class ConfirmContributionScreen extends StatelessWidget {
-  const ConfirmContributionScreen({super.key});
-  @override
-  Widget build(BuildContext context) => FigmaPage(
-    title: 'Gözlemini doğrula',
-    subtitle: 'Fotoğrafsız katkını mevcut çukura ekle.',
-    children: [
-      const FigmaCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Örnek Cadde · Çukur',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-            SizedBox(height: 5),
-            Text(
-              'Durum: Yayımlandı / Aktif',
-              style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-            ),
-            SizedBox(height: 12),
-            Text(
-              'Gözlemin bu fiziksel olaya bağlanacak.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-      ),
-      const FigmaInfoBox(
-        title: 'Aynı çukur olduğundan emin misin?',
-        message:
-            '• Aynı kullanıcı yalnızca 1 bağımsız katkı verir.\n• İlk bildirim sahibi kendini doğrulayamaz.\n• Sadece yakın olmak aynı çukur demek değildir.',
-      ),
-      const _ObservationPreview(),
-      FigmaPrimaryButton(
-        label: 'Evet, aynı çukuru gördüm',
-        onPressed: () => _go(context, SawFlawScreen.contributionAdded),
-      ),
-      FigmaSecondaryButton(
-        label: 'Vazgeç',
-        onPressed: () => Navigator.maybePop(context),
-      ),
-    ],
-  );
-}
-
-class MatchingDecisionScreen extends StatelessWidget {
-  const MatchingDecisionScreen({super.key});
-  @override
-  Widget build(BuildContext context) => FigmaPage(
-    title: 'Benzer çukur bulundu',
-    subtitle: 'Olası eşleşmeyi sen doğrula; otomatik birleşme yok.',
-    children: [
-      const FigmaInfoBox(
-        title: 'Eşleşme onayın bekleniyor',
-        message: 'Yanıtına kadar yeni kamu kaydı oluşturulmaz.',
-      ),
-      FigmaCard(
-        child: Row(
-          children: [
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Senin fotoğrafın',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                  SizedBox(height: 8),
-                  FigmaPhoto(height: 116),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Mevcut olay',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                  SizedBox(height: 8),
-                  FigmaPhoto(height: 116),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      const Text(
-        'Görsel örnekler · fiziksel olay kararı kullanıcıya aittir.',
-        style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-      ),
-      const Text(
-        'Aynı fiziksel çukur mu?',
-        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-      ),
-      const FigmaCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Aynı: gönderimin mevcut çukura gözlem olur.',
-              style: TextStyle(fontSize: 12),
-            ),
-            SizedBox(height: 8),
-            Text(
-              'Farklı: uygunluk kontrolleriyle yeni olay açılır.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-      ),
-      FigmaPrimaryButton(
-        label: 'Aynı çukur',
-        onPressed: () => _go(context, SawFlawScreen.contributionAdded),
-      ),
-      FigmaSecondaryButton(
-        label: 'Farklı çukur',
-        onPressed: () => _go(context, SawFlawScreen.differentIssue),
-      ),
-    ],
-  );
-}
-
 class ContributionAddedScreen extends StatelessWidget {
   const ContributionAddedScreen({super.key});
   @override
   Widget build(BuildContext context) => FigmaPage(
     title: 'Gözlemin eklendi',
-    subtitle: 'Aynı çukur için bağımsız katkın kaydedildi.',
     showBack: false,
     children: [
-      Center(
-        child: Container(
-          width: 76,
-          height: 76,
-          decoration: const BoxDecoration(
-            color: SawFlawColors.paleGreen,
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(Icons.check, color: SawFlawColors.green, size: 42),
-        ),
-      ),
       const FigmaInfoBox(
         title: 'Ben de gördüm eklendi',
-        message: 'Yeni kamu çukuru oluşturulmadı.',
-      ),
-      const FigmaCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Örnek Cadde · Aktif Çukur',
-              style: TextStyle(fontWeight: FontWeight.w700),
-            ),
-            SizedBox(height: 7),
-            Text(
-              'Katkın mevcut RoadIssue kaydına bağlandı.',
-              style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-            ),
-            SizedBox(height: 7),
-            Text(
-              'Her kullanıcı yalnızca bir kez bağımsız doğrular.',
-              style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
-            ),
-          ],
-        ),
+        message: 'Bağımsız doğrulaman mevcut çukura bağlandı.',
       ),
       FigmaPrimaryButton(
-        label: 'Çukur detayına dön',
-        onPressed: () => _go(context, SawFlawScreen.issueDetail),
+        label: 'Haritaya dön',
+        onPressed: () => Navigator.pop(context),
       ),
     ],
-  );
-}
-
-class InboxScreen extends StatelessWidget {
-  const InboxScreen({super.key});
-  @override
-  Widget build(BuildContext context) => FigmaPage(
-    title: 'Bildirimler',
-    subtitle: 'Push gelmese bile uygulama içi durumlar burada.',
-    children: [
-      _InboxCard(
-        event: _mock.inboxEvents[0],
-        onTap: () => _go(context, SawFlawScreen.matchingDecision),
-      ),
-      _InboxCard(
-        event: _mock.inboxEvents[1],
-        onTap: () => _go(context, SawFlawScreen.notificationReceivedDetail),
-      ),
-      _InboxCard(
-        event: _mock.inboxEvents[2],
-        onTap: () => _go(context, SawFlawScreen.published),
-      ),
-      _InboxCard(
-        event: _mock.inboxEvents[3],
-        onTap: () => _go(context, SawFlawScreen.rephotoRequired),
-      ),
-    ],
-  );
-}
-
-class _InboxCard extends StatelessWidget {
-  const _InboxCard({required this.event, required this.onTap});
-  final MockInboxEvent event;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(16),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(15),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              event.title,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              event.description,
-              style: const TextStyle(fontSize: 11, color: SawFlawColors.muted),
-            ),
-            const SizedBox(height: 9),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${event.status} ›',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: SawFlawColors.blue,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: SawFlawColors.muted,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
   );
 }
 

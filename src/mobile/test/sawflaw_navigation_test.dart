@@ -40,6 +40,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Gönderimi hazırla'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Konumu Doğrula'));
       await tester.tap(find.text('Konumu Doğrula'));
       await tester.pumpAndSettle();
       expect(find.text('Konum seç'), findsOneWidget);
@@ -47,6 +48,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Elle seçilen pin'), findsOneWidget);
 
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('confirm-location')),
+      );
       await tester.tap(find.byKey(const ValueKey('confirm-location')));
       await tester.pumpAndSettle();
       expect(find.text('Gönderim özeti'), findsOneWidget);
@@ -65,7 +69,10 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     final api = FakeSawFlawApi();
-    final draft = SawFlawReportDraft(photoPicker: FakePhotoPicker());
+    final draft = SawFlawReportDraft(
+      photoPicker: FakePhotoPicker(),
+      locationProvider: FakeLocationProvider(),
+    );
     for (final screen in SawFlawScreen.values) {
       await tester.pumpWidget(
         SawFlawDependencies(
@@ -208,6 +215,40 @@ class FakeSawFlawApi implements SawFlawApi {
   bool signInCalled = false;
   bool uploadCalled = false;
   String? uploadedLocationSource;
+
+  @override
+  Future<MatchList> getMatches(String submissionId) async =>
+      const MatchList(1, false, [], 'NotChecked');
+  @override
+  Future<void> decideMatch(
+    String submissionId,
+    int version,
+    String? roadIssueId,
+    String key,
+  ) async {}
+  @override
+  Future<List<InboxNotification>> getNotifications() async => [];
+  @override
+  Future<void> readNotification(String id) async {}
+  @override
+  Future<void> uploadRephoto(
+    String submissionId,
+    XFile photo,
+    String key,
+  ) async {}
+  @override
+  Future<List<NearbyIssue>> getNearby(
+    double latitude,
+    double longitude,
+    double accuracy,
+    DateTime measuredAt,
+  ) async => [];
+  @override
+  Future<void> confirmIssue(
+    String id,
+    GpsMeasurement measurement,
+    String key,
+  ) async {}
 
   @override
   SawFlawConfig get config => const SawFlawConfig(tileUrlTemplate: '');
