@@ -328,7 +328,8 @@ public sealed record AdminApproveSubmission(
     Guid SubmissionId,
     Guid AdminUserId,
     string IdempotencyKey,
-    string? Reason);
+    string? Reason,
+    int MediaVersion);
 
 public enum AdminApprovalResultKind
 {

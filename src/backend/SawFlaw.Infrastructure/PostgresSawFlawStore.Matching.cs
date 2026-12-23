@@ -988,6 +988,18 @@ public sealed partial class PostgresSawFlawStore
                 ErrorMessage: "Rejected submission cannot be approved.");
         }
 
+        if (sub.CurrentMediaVersion != approval.MediaVersion)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new AdminApprovalResult(
+                AdminApprovalResultKind.Conflict,
+                SubmissionId: sub.Id,
+                PublicationStatus: sub.PublicationStatus,
+                MatchStatus: sub.MatchStatus,
+                ErrorCode: "media_changed",
+                ErrorMessage: "The submission has a newer photo than the one that was reviewed.");
+        }
+
         if (sub.ProcessingStatus != nameof(ProcessingStatus.Succeeded))
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -1097,7 +1109,7 @@ public sealed partial class PostgresSawFlawStore
             }
 
             await using (var updateSub = new NpgsqlCommand("""
-                UPDATE submissions SET publication_status = 'Published', updated_at = now() WHERE id = @subId
+                UPDATE submissions SET publication_status = 'Published', rephoto_requested = false, updated_at = now() WHERE id = @subId
                 """, connection, transaction))
             {
                 updateSub.Parameters.AddWithValue("subId", sub.Id);
@@ -1280,6 +1292,7 @@ public sealed partial class PostgresSawFlawStore
             UPDATE submissions
             SET publication_status = 'Published',
                 linked_road_issue_id = @issueId,
+                rephoto_requested = false,
                 updated_at = now()
             WHERE id = @subId
             """, connection, transaction))

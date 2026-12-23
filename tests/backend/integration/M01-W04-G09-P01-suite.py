@@ -168,7 +168,7 @@ def main():
             check("raw requires login",request("GET",f"/api/submissions/{sid}/media/1")[0]==401)
             check("admin raw access",request("GET",f"/api/submissions/{sid}/media/1",token=admin)[0]==200)
             check("other raw forbidden",request("GET",f"/api/submissions/{sid}/media/1",token=other)[0]==404)
-            st,approved=request("POST",f"/api/admin/submissions/{sid}/approve",{"reason":"privacy checked"},admin,"approve-one")
+            st,approved=request("POST",f"/api/admin/submissions/{sid}/approve",{"mediaVersion": 1, "reason":"privacy checked"},admin,"approve-one")
             check("approve",st==200)
             issue,report=approved["roadIssueId"],approved["reportId"]
             status,public=request("GET",f"/api/reports/{report}")
@@ -279,7 +279,7 @@ def main():
             check("unanswered request invalid after candidate resolved",any(n["kind"]=="match-request" and
                   n["payload"].get("submissionId")==pending and n["invalid"] for n in pending_inbox))
             fresh=submitted(owner,11)
-            st,new=request("POST",f"/api/admin/submissions/{fresh}/approve",{"reason":"privacy checked"},admin,"new-issue")
+            st,new=request("POST",f"/api/admin/submissions/{fresh}/approve",{"mediaVersion": 1, "reason":"privacy checked"},admin,"new-issue")
             check("new occurrence separate",st==200 and new["roadIssueId"]!=issue)
             check("new density excludes resolved",request("GET",f"/api/reports/{new['reportId']}")[1]["density"]==1)
             check("resolved crop hidden",request("GET",f"/api/media/crops/{crop_id}")[0]==404)
@@ -292,7 +292,7 @@ def main():
                   request("GET",f"/api/reports/{second_report}")[1]["density"]==2)
             check("audit written",int(sql("SELECT count(*) FROM audit_logs WHERE actor_user_id IS NOT NULL"))>=6)
             # A decision that archives a RoadIssue must release every other submission linked to it.
-            def approve(sub,key): return request("POST",f"/api/admin/submissions/{sub}/approve",{"reason":"privacy checked"},admin,key)
+            def approve(sub,key): return request("POST",f"/api/admin/submissions/{sub}/approve",{"mediaVersion": 1, "reason":"privacy checked"},admin,key)
             def inbox(token): return request("GET","/api/notifications",token=token)[1]
             def confirm(token,target,lat): return request("POST",f"/api/road-issues/{target}/confirmations",{"latitude":lat,"longitude":30.1,
                 "accuracyMeters":5,"measuredAt":datetime.now(timezone.utc).isoformat(),"locationSource":"gps"},token,uuid.uuid4().hex)[0]
@@ -337,6 +337,32 @@ def main():
                     {"candidateListVersion":body["candidateListVersion"],"decisionKind":"none"},owner,"solo-none")[0]==200)
                 st,body=approve(solo,"solo-three")
             check("solo published again",st==200)
+            # ADR-009: an approval must never publish a photo version the admin has not seen.
+            swapped=submitted(owner,50,47.1,30.1)
+            check("approval needs reviewed version",request("POST",f"/api/admin/submissions/{swapped}/approve",{"reason":"x"},admin,"no-version")[0]==400)
+            check("swap retake requested",decision(swapped,{"type":"request_rephoto","reason":"blurred"})[0]==200)
+            check("swap new photo",upload(owner,51,sub=swapped)[0]==202)
+            wait(lambda: sql(f"SELECT processing_status FROM submissions WHERE id='{swapped}' AND current_media_version=2")=="Succeeded","swap analysis")
+            st,body=approve(swapped,"swap-old")
+            check("unseen photo not published",st==409 and body["errorCode"]=="media_changed" and
+                  sql(f"SELECT publication_status||':'||(SELECT count(*) FROM media_assets m WHERE m.submission_id=s.id AND m.visibility='public-approved') FROM submissions s WHERE id='{swapped}'")=="Review:0")
+            check("seen photo published",request("POST",f"/api/admin/submissions/{swapped}/approve",{"reason":"seen","mediaVersion":2},admin,"swap-new")[0]==200)
+            # Approving the current photo closes an open retake request; a late upload must not unpublish it.
+            for kind in ("new","linked"):
+                lat=48.1 if kind=="new" else 49.1
+                if kind=="linked":
+                    target=approve(submitted(owner,60,lat,30.1),"late-target")[1]
+                late=submitted(other,61,lat,30.1)
+                check(kind+" late retake requested",decision(late,{"type":"request_rephoto","reason":"blurred"})[0]==200)
+                if kind=="linked":
+                    listed=request("GET",f"/api/admin/submissions/{late}",token=admin)[1]
+                    # Linking closes the request itself, so reopen it to reach the linked approval path.
+                    check("linked late link",decision(late,{"type":"link_issue","reason":"same","targetRoadIssueId":target["roadIssueId"],
+                        "candidateListVersion":listed["candidateListVersion"]})[0]==200)
+                    sql(f"UPDATE submissions SET rephoto_requested=true WHERE id='{late}'")
+                check(kind+" late approved",approve(late,"late-"+kind)[0]==200)
+                check(kind+" late upload refused",upload(other,62,sub=late)[0]==409)
+                check(kind+" late stays published",sql(f"SELECT publication_status||':'||rephoto_requested||':'||current_media_version FROM submissions WHERE id='{late}'")=="Published:false:1")
             print(f"G09_RESULT {checks}/{checks}",flush=True)
             for p in processes: p.terminate()
             for p in processes: p.wait(timeout=10)

@@ -298,8 +298,8 @@ def main() -> None:
           and secret_marker.encode("ascii") not in owner_crop_bytes and b"tEXt" not in owner_crop_bytes and b"Exif" not in owner_crop_bytes)
 
     # Authorization checks on approve endpoint:
-    st_guest_app, _, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_ac06}/approve", {"reason": "x"}, headers={"Idempotency-Key": "app-guest"})
-    st_user_app, _, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_ac06}/approve", {"reason": "x"}, token=tokens["u1"], headers={"Idempotency-Key": "app-user"})
+    st_guest_app, _, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_ac06}/approve", {"mediaVersion": 1, "reason": "x"}, headers={"Idempotency-Key": "app-guest"})
+    st_user_app, _, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_ac06}/approve", {"mediaVersion": 1, "reason": "x"}, token=tokens["u1"], headers={"Idempotency-Key": "app-user"})
     check("admin approve rejects guest (401) and non-admin member (403)", st_guest_app == 401 and st_user_app == 403)
 
     # --- 3) Server-side approval rejection when detection or crop is missing ---
@@ -322,10 +322,10 @@ def main() -> None:
     wait_analyze_done(sid_nodet)
     wait_analyze_done(sid_nocrop)
 
-    st_app_nodet, body_nodet, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_nodet}/approve", {"reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "app-nodet-1"})
+    st_app_nodet, body_nodet, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_nodet}/approve", {"mediaVersion": 1, "reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "app-nodet-1"})
     check("ADR-009 server rejects approval when primary detection is missing (422)", st_app_nodet == 422 and body_nodet.get("errorCode") == "missing_primary_detection")
 
-    st_app_nocrop, body_nocrop, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_nocrop}/approve", {"reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "app-nocrop-1"})
+    st_app_nocrop, body_nocrop, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_nocrop}/approve", {"mediaVersion": 1, "reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "app-nocrop-1"})
     check("ADR-009 server rejects approval when crop asset is missing (422)", st_app_nocrop == 422 and body_nocrop.get("errorCode") == "missing_crop_asset")
 
     # --- 4) AC-02 + ADR-006: Concurrent barrier approval race for same pothole (3 users) ---
@@ -354,7 +354,7 @@ def main() -> None:
         code, body, _ = http_json(
             "POST",
             f"{API_BASE}/api/admin/submissions/{target_sid}/approve",
-            {"reason": "clean crop"},
+            {"mediaVersion": 1, "reason": "clean crop"},
             token=tokens["admin"],
             headers={"Idempotency-Key": idem},
         )
@@ -386,10 +386,10 @@ def main() -> None:
 
     # Verify AC-04 idempotency replay & conflict on admin approve:
     winner_idem = "g08-race-app-1" if winner_sid == sid_ac06 else "g08-race-app-2"
-    st_rep, rep_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{winner_sid}/approve", {"reason": "clean crop"}, token=tokens["admin"], headers={"Idempotency-Key": winner_idem})
+    st_rep, rep_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{winner_sid}/approve", {"mediaVersion": 1, "reason": "clean crop"}, token=tokens["admin"], headers={"Idempotency-Key": winner_idem})
     check("AC-04 admin approve idempotent replay returns 200 replayed=true with same roadIssueId",
           st_rep == 200 and rep_body.get("replayed") is True and rep_body.get("roadIssueId") == issue_1_id)
-    st_conf, conf_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_u3}/approve", {"reason": "clean crop"}, token=tokens["admin"], headers={"Idempotency-Key": winner_idem})
+    st_conf, conf_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_u3}/approve", {"mediaVersion": 1, "reason": "clean crop"}, token=tokens["admin"], headers={"Idempotency-Key": winner_idem})
     check("AC-04 reusing admin approve idempotency key on another submission returns 409 conflict",
           st_conf == 409 and conf_body.get("errorCode") == "idempotency_conflict")
 
@@ -409,7 +409,7 @@ def main() -> None:
     check("G06 S06 #2 worker executed rescore job for same submission/media_version without colliding with analyze job", rescore_count == 1)
 
     # Admin also attempts to approve User 3 -> blocked with candidates_changed -> User 3 gets candidate list!
-    st_u3_app, u3_app_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_u3}/approve", {"reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "g08-u3-app-1"})
+    st_u3_app, u3_app_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_u3}/approve", {"mediaVersion": 1, "reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "g08-u3-app-1"})
     check("ADR-009 User 3 approval blocked when Issue #1 already published", st_u3_app == 409 and u3_app_body.get("errorCode") == "candidates_changed")
     wait_all_jobs_done()
 
@@ -481,7 +481,7 @@ def main() -> None:
     check("AC-02 one active RoadIssue and strictly 3 distinct observers", psql("SELECT count(*) FROM road_issues") == "1" and obs_count == 3)
 
     # Admin approving a LinkedExisting submission promotes its crop without creating a second RoadIssue:
-    st_app_linked, app_linked, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{loser_sid}/approve", {"reason": "clean linked crop"}, token=tokens["admin"], headers={"Idempotency-Key": "app-linked-1"})
+    st_app_linked, app_linked, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{loser_sid}/approve", {"mediaVersion": 1, "reason": "clean linked crop"}, token=tokens["admin"], headers={"Idempotency-Key": "app-linked-1"})
     st_linked_crop_pub, _, _ = http_raw("GET", f"{API_BASE}/api/media/crops/{loser_crop_id}")
     check("ADR-009 admin approval of LinkedExisting promotes crop without creating duplicate RoadIssue",
           st_app_linked == 200 and app_linked["roadIssueId"] == issue_1_id and psql("SELECT count(*) FROM road_issues") == "1" and st_linked_crop_pub == 200)
@@ -563,7 +563,7 @@ def main() -> None:
                 {"candidateListVersion": mv["candidateListVersion"], "decisionKind": "none"},
                 token=tokens["u1"], headers={"Idempotency-Key": f"g08-cluster-none-{idx}"})
             check(f"cluster submission #{idx} confirmed 'none' (200)", st_n == 200)
-        st_ap, ap_b, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid}/approve", {"reason": "distinct"}, token=tokens["admin"], headers={"Idempotency-Key": f"g08-cluster-app-{idx}"})
+        st_ap, ap_b, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid}/approve", {"mediaVersion": 1, "reason": "distinct"}, token=tokens["admin"], headers={"Idempotency-Key": f"g08-cluster-app-{idx}"})
         check(f"cluster submission #{idx} approved (200)", st_ap == 200)
         created_issues_b.append(ap_b["roadIssueId"])
 
@@ -664,11 +664,11 @@ def main() -> None:
         {"candidateListVersion": body_fb_stale["candidateListVersion"], "decisionKind": "none"},
         token=tokens["u3"], headers={"Idempotency-Key": "fb-empty-ok"})
     check("sid_fb confirms empty list (200)", st_fb_ok == 200)
-    st_fb_app, fb_app_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_fb}/approve", {"reason": "ok"}, token=tokens["admin"], headers={"Idempotency-Key": "fb-app-1"})
+    st_fb_app, fb_app_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_fb}/approve", {"mediaVersion": 1, "reason": "ok"}, token=tokens["admin"], headers={"Idempotency-Key": "fb-app-1"})
     check("sid_fb published by admin (200)", st_fb_app == 200)
 
     # Now admin tries to approve sid_vis (which was ConfirmedDifferent on an EMPTY list, but now sid_fb's RoadIssue exists!)
-    st_vis_bounce, vis_bounce_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_vis}/approve", {"reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "vis-app-bounce"})
+    st_vis_bounce, vis_bounce_body, _ = http_json("POST", f"{API_BASE}/api/admin/submissions/{sid_vis}/approve", {"mediaVersion": 1, "reason": "try"}, token=tokens["admin"], headers={"Idempotency-Key": "vis-app-bounce"})
     check("ADR-009 admin approval of ConfirmedDifferent blocked when new nearby issue appeared; returns AwaitingUser",
           st_vis_bounce == 409 and vis_bounce_body.get("errorCode") == "candidates_changed"
           and vis_bounce_body["matchStatus"] == "AwaitingUser"

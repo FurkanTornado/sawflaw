@@ -782,6 +782,7 @@ api.MapPost("/admin/submissions/{submissionId:guid}/approve", async (
     if (adminUserId is null) return Results.Unauthorized();
 
     string? reason = null;
+    int? mediaVersion = null;
     if (httpRequest.ContentLength is > 0 || !string.IsNullOrWhiteSpace(httpRequest.ContentType))
     {
         try
@@ -791,6 +792,7 @@ api.MapPost("/admin/submissions/{submissionId:guid}/approve", async (
                 new JsonSerializerOptions(JsonSerializerDefaults.Web),
                 ct);
             reason = string.IsNullOrWhiteSpace(body?.Reason) ? null : body.Reason.Trim();
+            mediaVersion = body?.MediaVersion;
             if (reason is not null && reason.Length > 500)
                 return Results.BadRequest(new { errorCode = "reason_too_long", error = "reason must be at most 500 characters." });
         }
@@ -799,6 +801,10 @@ api.MapPost("/admin/submissions/{submissionId:guid}/approve", async (
             return Results.BadRequest(new { errorCode = "invalid_json", error = "Approval body must be valid JSON." });
         }
     }
+
+    // ADR-009: the approval covers only the photo version the admin actually looked at.
+    if (mediaVersion is null or < 1)
+        return Results.BadRequest(new { errorCode = "missing_media_version", error = "mediaVersion of the reviewed photo is required." });
 
     // Verify committed crop bytes exist on disk before entering the ADR-006 DB lock.
     if (storageHolder.Storage is { } storage)
@@ -832,7 +838,7 @@ api.MapPost("/admin/submissions/{submissionId:guid}/approve", async (
     }
 
     var result = await store.ApproveSubmissionAsync(
-        new AdminApproveSubmission(submissionId, adminUserId.Value, idempotencyKey, reason),
+        new AdminApproveSubmission(submissionId, adminUserId.Value, idempotencyKey, reason, mediaVersion.Value),
         ct);
 
     return result.Kind switch
@@ -1111,4 +1117,4 @@ public sealed record LoginRequest(string? Email, string? Password);
 public sealed record LoginResponse(string AccessToken, string TokenType, DateTimeOffset ExpiresAt);
 public sealed record ObservationRequest(double Latitude, double Longitude, DateTimeOffset MeasuredAt, double AccuracyMeters, string? LocationSource = null);
 public sealed record MatchDecisionRequest(int CandidateListVersion, string? DecisionKind, Guid? SelectedRoadIssueId = null);
-public sealed record AdminApproveRequest(string? Reason = null);
+public sealed record AdminApproveRequest(string? Reason = null, int? MediaVersion = null);
