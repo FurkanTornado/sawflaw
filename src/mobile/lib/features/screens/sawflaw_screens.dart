@@ -207,9 +207,22 @@ class HomeScreen extends StatelessWidget {
   );
 }
 
-class _HomeMapCard extends StatelessWidget {
+class _HomeMapCard extends StatefulWidget {
   const _HomeMapCard({required this.onOpen});
   final VoidCallback onOpen;
+
+  @override
+  State<_HomeMapCard> createState() => _HomeMapCardState();
+}
+
+class _HomeMapCardState extends State<_HomeMapCard> {
+  Future<List<PublicReport>>? _reportsFuture;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reportsFuture ??= SawFlawDependencies.of(context).api.getPublicReports();
+  }
 
   @override
   Widget build(BuildContext context) => FigmaCard(
@@ -228,38 +241,63 @@ class _HomeMapCard extends StatelessWidget {
                 ),
               ),
             ),
-            _TextPill(label: 'Haritayı aç', onTap: onOpen),
+            _TextPill(label: 'Haritayı aç', onTap: widget.onOpen),
           ],
         ),
         const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(9),
-          child: SizedBox(
-            width: double.infinity,
-            height: 165,
-            child: figmaAsset('258615f3834c081b.svg', fit: BoxFit.cover),
-          ),
-        ),
-        const SizedBox(height: 9),
-        const SizedBox(height: 9),
         FutureBuilder<List<PublicReport>>(
-          future: SawFlawDependencies.of(context).api.getPublicReports(),
+          future: _reportsFuture,
           builder: (context, snapshot) {
             final label = snapshot.connectionState != ConnectionState.done
                 ? 'Harita yükleniyor'
                 : snapshot.hasError
                 ? 'Harita verisi alınamadı'
                 : '${snapshot.data!.length} yayımlanmış kayıt';
-            return Row(
+            final reports = snapshot.data ?? const <PublicReport>[];
+            return Column(
               children: [
-                const Icon(Icons.circle, size: 9, color: SawFlawColors.muted),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: SawFlawColors.muted,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 165,
+                    // Küçük harita kaydırmayı yakalarsa ana sayfa kaymaz; bu
+                    // yüzden dokununca büyük haritayı açan bir önizlemedir.
+                    child: GestureDetector(
+                      key: const ValueKey('home-map'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.onOpen,
+                      child: IgnorePointer(
+                        child: SawFlawMap(
+                          // Başlangıç kamerası yalnız ilk kurulumda uygulanır;
+                          // kayıtlar gelince harita yeniden kurulur.
+                          key: ValueKey(reports.isEmpty),
+                          config: SawFlawDependencies.of(context).api.config,
+                          initialZoom: 4.4,
+                          reports: reports,
+                          fitReports: true,
+                        ),
+                      ),
+                    ),
                   ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.circle,
+                      size: 9,
+                      color: SawFlawColors.muted,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: SawFlawColors.muted,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             );
@@ -1774,6 +1812,7 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
         photo: draft.photo!,
         idempotencyKey: draft.idempotencyKey,
         captureSource: draft.captureSource!,
+        locationSource: draft.locationSource,
         latitude: point.latitude,
         longitude: point.longitude,
         accuracyMeters: draft.accuracyMeters,
@@ -2730,8 +2769,8 @@ class _AuthScreenState extends State<AuthScreen> {
       if (widget.signUp)
         const FigmaInfoBox(
           title: 'Bildirimler konum ve fotoğraf içerir.',
-            message:
-                'Kişisel gönderimler yalnızca hesabında görünür; yayımlanan çukurlar ayrı yönetilir. Görünen ad API tarafından kaydedilmiyor.',
+          message:
+              'Kişisel gönderimler yalnızca hesabında görünür; yayımlanan çukurlar ayrı yönetilir. Görünen ad API tarafından kaydedilmiyor.',
         ),
       if (_error != null)
         FigmaInfoBox(
@@ -2799,6 +2838,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   Widget build(BuildContext context) {
     final deps = SawFlawDependencies.of(context);
+    final selectedReport = _selectedReport;
     final title = switch (_kind) {
       MapKind.active => 'Aktif çukurlar',
       MapKind.density => 'Aktif çukur yoğunluğu',
@@ -2886,7 +2926,7 @@ class _MapScreenState extends State<MapScreen> {
                         Positioned.fill(
                           child: SawFlawMap(config: deps.api.config),
                         ),
-                        const Center(
+                        const _MapNotice(
                           child: FigmaInfoBox(
                             title: 'Katkı verisi yok',
                             message:
@@ -2924,15 +2964,17 @@ class _MapScreenState extends State<MapScreen> {
                                 ),
                               )
                             else if (snapshot.hasError)
-                              Center(
+                              _MapNotice(
                                 child: FigmaInfoBox(
                                   title: 'Harita alınamadı',
-                                  message: '${snapshot.error}',
+                                  message: snapshot.error is SawFlawApiException
+                                      ? '${snapshot.error}'
+                                      : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip yenile.',
                                   color: SawFlawColors.paleAmber,
                                 ),
                               )
                             else if (reports.isEmpty)
-                              const Center(
+                              const _MapNotice(
                                 child: FigmaInfoBox(
                                   title: 'Henüz yayımlanmış kayıt yok',
                                   message:
@@ -3000,24 +3042,16 @@ class _MapScreenState extends State<MapScreen> {
                     onPressed: () => _go(context, SawFlawScreen.nearbyIssues),
                     height: 50,
                   ),
+                  const SizedBox(height: 10),
                   FigmaSecondaryButton(
                     label: 'Seçili Çukurun Detayı',
-                    onPressed: () {
-                      final report = _selectedReport;
-                      if (report == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Önce haritada bir çukur kaydı seç.'),
+                    onPressed: selectedReport == null
+                        ? null
+                        : () => Navigator.pushNamed(
+                            context,
+                            SawFlawScreen.issueDetail.route,
+                            arguments: selectedReport.id,
                           ),
-                        );
-                        return;
-                      }
-                      Navigator.pushNamed(
-                        context,
-                        SawFlawScreen.issueDetail.route,
-                        arguments: report.id,
-                      );
-                    },
                   ),
                 ],
               ),
@@ -3028,6 +3062,22 @@ class _MapScreenState extends State<MapScreen> {
       bottomNavigationBar: FigmaBottomNavigation(activeTab: SawFlawTab.map),
     );
   }
+}
+
+/// Haritanın altında, atıf satırını örtmeden duran bilgi kutusu. Dokunmayı
+/// geçirir; harita kutunun üstünden de kaydırılabilir.
+class _MapNotice extends StatelessWidget {
+  const _MapNotice({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.bottomCenter,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 34),
+      child: IgnorePointer(child: child),
+    ),
+  );
 }
 
 class _MapModePill extends StatelessWidget {

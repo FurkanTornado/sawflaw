@@ -4,6 +4,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
+import '../services/photo_upload_file.dart';
+
 class SawFlawConfig {
   const SawFlawConfig({
     this.apiBaseUrl = const String.fromEnvironment('SAWFLAW_API_BASE_URL'),
@@ -76,6 +78,7 @@ abstract interface class SawFlawApi {
     required XFile photo,
     required String idempotencyKey,
     required String captureSource,
+    required String locationSource,
     required double latitude,
     required double longitude,
     double? accuracyMeters,
@@ -232,6 +235,7 @@ class SawFlawApiClient implements SawFlawApi {
     required XFile photo,
     required String idempotencyKey,
     required String captureSource,
+    required String locationSource,
     required double latitude,
     required double longitude,
     double? accuracyMeters,
@@ -246,10 +250,20 @@ class SawFlawApiClient implements SawFlawApi {
       throw const SawFlawApiException('Gönderim anahtarı geçersiz.');
     }
 
+    final bytes = await photo.readAsBytes();
+    final contentType = detectPhotoType(bytes);
+    if (contentType == null) {
+      throw const SawFlawApiException(_unsupportedPhotoMessage);
+    }
+    if (bytes.length > maxPhotoUploadBytes) {
+      throw const SawFlawApiException(_photoTooLargeMessage);
+    }
+
     final request = http.MultipartRequest('POST', _uri('/api/submissions'))
       ..headers['authorization'] = 'Bearer $token'
       ..headers['Idempotency-Key'] = idempotencyKey
       ..fields['captureSource'] = captureSource
+      ..fields['locationSource'] = locationSource
       ..fields['latitude'] = latitude.toString()
       ..fields['longitude'] = longitude.toString();
     if (accuracyMeters != null) {
@@ -261,7 +275,14 @@ class SawFlawApiClient implements SawFlawApi {
     if (measuredAt != null) {
       request.fields['measuredAt'] = measuredAt.toUtc().toIso8601String();
     }
-    request.files.add(await http.MultipartFile.fromPath('file', photo.path));
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: 'photo.${contentType.subtype}',
+        contentType: contentType,
+      ),
+    );
     final streamed = await _http.send(request);
     final response = await http.Response.fromStream(streamed);
     if (response.statusCode != 200 && response.statusCode != 202) {
@@ -287,6 +308,8 @@ class SawFlawApiClient implements SawFlawApi {
   String? _errorMessage(String body) {
     try {
       final value = _decodeObject(body);
+      final photoError = _photoErrorMessages[value['errorCode']];
+      if (photoError != null) return photoError;
       final error = value['error'] ?? value['title'];
       return error is String ? error : null;
     } on FormatException {
@@ -300,6 +323,26 @@ class SawFlawApiClient implements SawFlawApi {
       ? value
       : throw const SawFlawApiException('Sunucu yanıtı okunamadı.');
 }
+
+const _unsupportedPhotoMessage =
+    'Bu dosya türü desteklenmiyor. JPEG, PNG veya WebP bir fotoğraf seç.';
+const _photoTooLargeMessage =
+    'Fotoğraf çok büyük; en fazla 5 MB olabilir. Daha küçük bir fotoğraf seç.';
+const _unreadablePhotoMessage =
+    'Fotoğraf dosyası okunamadı veya bozuk. Başka bir fotoğraf seç.';
+
+/// Sunucunun İngilizce fotoğraf hatalarının kullanıcıya gösterilen karşılıkları.
+const _photoErrorMessages = {
+  'unsupported_mime': _unsupportedPhotoMessage,
+  'mime_signature_mismatch': _unsupportedPhotoMessage,
+  'invalid_signature': _unreadablePhotoMessage,
+  'empty_file': _unreadablePhotoMessage,
+  'file_too_large': 'Fotoğraf sunucunun kabul ettiği boyutu aşıyor.',
+  'dimensions_too_large':
+      'Fotoğrafın çözünürlüğü çok yüksek. Daha küçük bir fotoğraf seç.',
+  'dimensions_too_small':
+      'Fotoğrafın çözünürlüğü çok düşük. Daha net bir fotoğraf seç.',
+};
 
 class SawFlawApiException implements Exception {
   const SawFlawApiException(this.message, {this.statusCode});

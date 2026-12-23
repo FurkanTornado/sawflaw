@@ -17,6 +17,7 @@ class SawFlawMap extends StatelessWidget {
     this.mapController,
     this.onMapTap,
     this.onReportTap,
+    this.fitReports = false,
   });
 
   final SawFlawConfig config;
@@ -29,12 +30,26 @@ class SawFlawMap extends StatelessWidget {
   final void Function(LatLng point)? onMapTap;
   final void Function(PublicReport report)? onReportTap;
 
+  /// İlk açılışta kamerayı tüm kayıtlar görünecek şekilde konumlandırır.
+  final bool fitReports;
+
   @override
   Widget build(BuildContext context) => FlutterMap(
     mapController: mapController,
     options: MapOptions(
       initialCenter: initialCenter,
       initialZoom: initialZoom,
+      initialCameraFit: fitReports && reports.isNotEmpty
+          ? CameraFit.coordinates(
+              coordinates: [
+                for (final report in reports)
+                  LatLng(report.latitude, report.longitude),
+              ],
+              // İşaretler koordinatın üstüne çizildiği için üst pay daha geniş.
+              padding: const EdgeInsets.fromLTRB(28, 52, 28, 20),
+              maxZoom: 14,
+            )
+          : null,
       onTap: onMapTap == null ? null : (_, point) => onMapTap!(point),
     ),
     children: [

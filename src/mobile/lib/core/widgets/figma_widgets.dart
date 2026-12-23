@@ -344,30 +344,40 @@ class FigmaSecondaryButton extends StatelessWidget {
   const FigmaSecondaryButton({super.key, required this.label, required this.onPressed, this.height = 50, this.filled = false});
 
   final String label;
-  final VoidCallback onPressed;
+
+  /// `null` ise düğme pasif görünür ve dokunmaya yanıt vermez.
+  final VoidCallback? onPressed;
   final double height;
   final bool filled;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: height,
-        child: Material(
-          color: filled ? SawFlawColors.paleBlue : SawFlawColors.white,
-          borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            key: ValueKey('action-$label'),
-            onTap: onPressed,
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        enabled: onPressed != null,
+        child: SizedBox(
+          height: height,
+          child: Material(
+            color: filled ? SawFlawColors.paleBlue : SawFlawColors.white,
             borderRadius: BorderRadius.circular(12),
-            child: Container(
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: filled ? null : Border.all(color: SawFlawColors.outline),
-              ),
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: SawFlawColors.blue),
+            child: InkWell(
+              key: ValueKey('action-$label'),
+              onTap: onPressed,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: filled ? null : Border.all(color: SawFlawColors.outline),
+                ),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: onPressed == null ? SawFlawColors.muted.withValues(alpha: .5) : SawFlawColors.blue,
+                  ),
+                ),
               ),
             ),
           ),
@@ -395,6 +405,7 @@ class FigmaInfoBox extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: SawFlawColors.navy)),

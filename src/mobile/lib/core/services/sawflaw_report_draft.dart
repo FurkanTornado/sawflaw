@@ -14,6 +14,8 @@ abstract interface class SawFlawPhotoPicker {
 class DeviceSawFlawPhotoPicker implements SawFlawPhotoPicker {
   DeviceSawFlawPhotoPicker([ImagePicker? picker])
     : _picker = picker ?? ImagePicker();
+  static const _maxPhotoEdge = 2560.0;
+  static const _photoQuality = 85;
   final ImagePicker _picker;
 
   @override
@@ -21,6 +23,11 @@ class DeviceSawFlawPhotoPicker implements SawFlawPhotoPicker {
     source: source == SawFlawPhotoSource.camera
         ? ImageSource.camera
         : ImageSource.gallery,
+    // Kamera fotoğrafı sunucunun 5 MB sınırını aşmasın diye seçerken
+    // küçültülür; yerel seçici fotoğrafın yönünü korur.
+    maxWidth: _maxPhotoEdge,
+    maxHeight: _maxPhotoEdge,
+    imageQuality: _photoQuality,
   );
 }
 
@@ -80,6 +87,9 @@ class SawFlawReportDraft {
   DateTime? measuredAt;
   bool isManualPin = false;
   String? _idempotencyKey;
+
+  /// Sunucunun beklediği konum kaynağı.
+  String get locationSource => isManualPin ? 'pin' : 'gps';
 
   String get idempotencyKey => _idempotencyKey ??= _newIdempotencyKey();
 

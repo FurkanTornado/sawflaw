@@ -55,6 +55,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Fotoğrafın alındı'), findsOneWidget);
       expect(api.uploadCalled, isTrue);
+      expect(api.uploadedLocationSource, 'pin');
       await tester.binding.setSurfaceSize(null);
     },
   );
@@ -146,10 +147,40 @@ void main() {
       draft.chooseManualPin(const LatLng(40.1, 29.0));
       final key = draft.idempotencyKey;
       expect(draft.isManualPin, isTrue);
+      expect(draft.locationSource, 'pin');
       expect(draft.idempotencyKey, key);
       draft.chooseManualPin(const LatLng(40.2, 29.1));
       expect(draft.idempotencyKey, isNot(key));
     },
+  );
+
+  test('camera photo located by the device is reported as gps', () async {
+    final draft = SawFlawReportDraft(
+      photoPicker: FakePhotoPicker(),
+      locationProvider: FixedLocationProvider(),
+    );
+    await draft.pickPhoto(SawFlawPhotoSource.camera);
+    await draft.useDeviceLocation();
+    expect(draft.locationSource, 'gps');
+
+    draft.chooseManualPin(const LatLng(40.1, 29.0));
+    expect(draft.locationSource, 'pin');
+  });
+}
+
+class FixedLocationProvider implements SawFlawLocationProvider {
+  @override
+  Future<Position> currentPosition() async => Position(
+    latitude: 40.1,
+    longitude: 29.0,
+    timestamp: DateTime.utc(2026, 12, 23),
+    accuracy: 5,
+    altitude: 0,
+    altitudeAccuracy: 0,
+    heading: 0,
+    headingAccuracy: 0,
+    speed: 0,
+    speedAccuracy: 0,
   );
 }
 
@@ -166,12 +197,17 @@ class FakeLocationProvider implements SawFlawLocationProvider {
 }
 
 class FakeSawFlawApi implements SawFlawApi {
-  FakeSawFlawApi({this.signedIn = true});
+  FakeSawFlawApi({this.signedIn = true, this.reports, this.mapError});
+
+  /// `null` ise tek kayıtlık varsayılan liste döner.
+  final List<PublicReport>? reports;
+  final Object? mapError;
 
   bool signedIn;
   bool registerCalled = false;
   bool signInCalled = false;
   bool uploadCalled = false;
+  String? uploadedLocationSource;
 
   @override
   SawFlawConfig get config => const SawFlawConfig(tileUrlTemplate: '');
@@ -193,15 +229,19 @@ class FakeSawFlawApi implements SawFlawApi {
       (await getMySubmissions()).first;
 
   @override
-  Future<List<PublicReport>> getPublicReports() async => [
-    PublicReport(
-      id: 'report-1234',
-      roadIssueId: 'issue-1234',
-      latitude: 40.1,
-      longitude: 29.0,
-      publishedAt: DateTime.utc(2026, 12, 22),
-    ),
-  ];
+  Future<List<PublicReport>> getPublicReports() async {
+    if (mapError != null) throw mapError!;
+    return reports ??
+        [
+          PublicReport(
+            id: 'report-1234',
+            roadIssueId: 'issue-1234',
+            latitude: 40.1,
+            longitude: 29.0,
+            publishedAt: DateTime.utc(2026, 12, 22),
+          ),
+        ];
+  }
 
   @override
   Future<PublicReport> getPublicReport(String reportId) async =>
@@ -231,6 +271,7 @@ class FakeSawFlawApi implements SawFlawApi {
     required XFile photo,
     required String idempotencyKey,
     required String captureSource,
+    required String locationSource,
     required double latitude,
     required double longitude,
     double? accuracyMeters,
@@ -238,6 +279,7 @@ class FakeSawFlawApi implements SawFlawApi {
     DateTime? measuredAt,
   }) async {
     uploadCalled = true;
+    uploadedLocationSource = locationSource;
     return const UploadReceipt(
       submissionId: 'submission-1234',
       processingStatus: 'Queued',
