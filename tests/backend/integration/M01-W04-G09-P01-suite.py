@@ -363,6 +363,65 @@ def main():
                 check(kind+" late approved",approve(late,"late-"+kind)[0]==200)
                 check(kind+" late upload refused",upload(other,62,sub=late)[0]==409)
                 check(kind+" late stays published",sql(f"SELECT publication_status||':'||rephoto_requested||':'||current_media_version FROM submissions WHERE id='{late}'")=="Published:false:1")
+            # G09-P02 findings F01-F05.
+            def approve_version(sub,version,key,reason="seen"): return request("POST",f"/api/admin/submissions/{sub}/approve",
+                {"reason":reason,"mediaVersion":version},admin,key)
+            def retakes(token,sub): return [n["invalid"] for n in inbox(token) if n["kind"]=="retake-request" and n["payload"]["submissionId"]==sub]
+            def settled(sub,version): return lambda: sql(f"SELECT processing_status FROM submissions WHERE id='{sub}' AND current_media_version={version}")=="Succeeded"
+            base_sub=submitted(owner,70,50.1,30.1); base_issue=approve(base_sub,"f-base")[1]
+            again=submitted(other,71,50.1,30.1)
+            check("F01 first photo has candidates",sql(f"SELECT match_status||':'||candidate_list_version FROM submissions WHERE id='{again}'")=="AwaitingUser:1")
+            check("F05 request sent",decision(again,{"type":"request_rephoto","reason":"blurred"})[0]==200)
+            check("F05 open request valid",retakes(other,again)==[False])
+            check("F01 second photo",upload(other,72,sub=again)[0]==202)
+            check("F05 used request invalid",retakes(other,again)==[True])
+            wait(settled(again,2),"F01 second analysis")
+            check("F01 new list for second photo",sql(f"SELECT match_status||':'||candidate_list_version FROM submissions WHERE id='{again}'")=="AwaitingUser:2")
+            check("F01 second list answerable",link_to(other,again,base_issue["roadIssueId"])==200 and approve_version(again,2,"f01-ok")[0]==200)
+            # Second photo analysed without neighbours, a neighbour appears before the approval.
+            lone=submitted(other,73,51.1,30.1); first_near=submitted(owner,74,51.1,30.1)
+            check("F01 neighbour",approve(first_near,"f01-near")[0]==200)
+            check("F01 stale approval refreshes",approve(lone,"f01-stale")[0]==409)
+            check("F01 later retake",decision(lone,{"type":"request_rephoto","reason":"blurred"})[0]==200)
+            check("F01 neighbour removed",decision(first_near,{"type":"reject","reason":"x"})[0]==200)
+            check("F01 later photo",upload(other,75,sub=lone)[0]==202)
+            wait(settled(lone,2),"F01 later analysis")
+            second_near=submitted(owner,76,51.1,30.1)
+            check("F01 later neighbour",approve(second_near,"f01-near-2")[0]==200)
+            st,body=approve_version(lone,2,"f01-late")
+            check("F01 approval gate builds next list",st==409 and body["errorCode"]=="candidates_changed" and body["candidateListVersion"]==2)
+            check("F05 approval closes request",decision(second_near,{"type":"request_rephoto","reason":"blurred"})[0]==200 and
+                  approve(second_near,"f05-close")[0]==200 and retakes(owner,second_near)==[True])
+            # F04: the key is bound to the reviewed content.
+            check("F04 same request replays",approve_version(again,2,"f01-ok")[1].get("replayed") is True)
+            check("F04 other version conflicts",approve_version(again,99,"f01-ok")[0]==409)
+            check("F04 other reason conflicts",approve_version(again,2,"f01-ok","changed")[1].get("errorCode")=="idempotency_conflict")
+            # F03: the published history of a resolved issue is locked; an unpublished linked submission can still be decided.
+            waiting=submitted(third,77,50.1,30.1)
+            check("F03 waiting linked",link_to(third,waiting,base_issue["roadIssueId"])==200)
+            check("F03 resolve",request("PATCH",f"/api/admin/road-issues/{base_issue['roadIssueId']}",{"reason":"fixed"},admin,"f03-resolve")[0]==200)
+            history=f"SELECT ri.status,ST_AsText(ri.location::geometry),ST_AsText(r.location::geometry),r.visibility,(SELECT count(*) FROM observations o WHERE o.road_issue_id=ri.id AND o.user_id<>(SELECT owner_user_id FROM submissions WHERE id='{waiting}')) FROM road_issues ri JOIN reports r ON r.road_issue_id=ri.id WHERE ri.id='{base_issue['roadIssueId']}'"
+            saved=sql(history)
+            for kind,extra in (("adjust_location",{"latitude":50.9,"longitude":30.9}),("unlink_issue",{}),("reject",{}),("request_rephoto",{})):
+                for locked in (base_sub,again):
+                    st,body=decision(locked,{"type":kind,"reason":"x",**extra})
+                    check("F03 "+kind+" locked",st==409 and body["errorCode"]=="issue_resolved")
+            check("F03 detail reports resolved",request("GET",f"/api/admin/submissions/{base_sub}",token=admin)[1]["caseStatus"]=="Resolved")
+            check("F03 unpublished can leave",decision(waiting,{"type":"unlink_issue","reason":"new pothole"})[0]==200)
+            check("F03 history unchanged",sql(history)==saved and saved.startswith("Resolved"))
+            # F02: an expired lease of an old photo or of a decided submission must not change the current state.
+            turned_down=submitted(owner,78,52.1,30.1); check("F02 reject",decision(turned_down,{"type":"reject","reason":"x"})[0]==200)
+            retry=submitted(owner,79,53.1,30.1); check("F02 reject retry",decision(retry,{"type":"reject","reason":"x"})[0]==200)
+            state_sql="SELECT string_agg(processing_status||publication_status||match_status||current_media_version,',' ORDER BY id) FROM submissions WHERE id IN ('%s','%s')"%(again,turned_down)
+            before_state=sql(state_sql)
+            for sub,bound in ((again,"attempt"),(turned_down,"attempt"),(retry,"attempt+1")):
+                worker_process.kill(); worker_process.wait()
+                sql(f"UPDATE jobs SET status='Processing',lease_owner='lost',lease_expires_at=now()-interval '1 minute',finished_at=NULL,max_attempts={bound} WHERE submission_id='{sub}' AND media_version=1 AND job_kind='analyze'")
+                worker_process=launch(worker)
+                wait(lambda: sql(f"SELECT count(*) FROM jobs WHERE submission_id='{sub}' AND media_version=1 AND status IN ('Processing','Queued')")=="0","F02 lease reclaimed")
+            check("F02 current state kept",sql(state_sql).replace("FailedRejected","SucceededRejected")==before_state)
+            check("F02 retry keeps rejection",sql(f"SELECT publication_status FROM submissions WHERE id='{retry}'")=="Rejected")
+            check("F02 no false notification","lease_expired_review" not in json.dumps(inbox(owner)+inbox(other)))
             print(f"G09_RESULT {checks}/{checks}",flush=True)
             for p in processes: p.terminate()
             for p in processes: p.wait(timeout=10)

@@ -115,6 +115,7 @@ export function DecisionPanel({
   }, [submission.activeMediaVersion]);
 
   const showLinkedCreatorWarning =
+    submission.caseStatus !== 'Resolved' &&
     submission.linkedRoadIssueId !== null &&
     (activeTab === 'reject' ||
       activeTab === 'request_rephoto' ||
@@ -126,8 +127,12 @@ export function DecisionPanel({
   const canResolve =
     submission.linkedRoadIssueId !== null && submission.caseStatus !== 'Resolved';
 
+  const isHistoryLocked =
+    submission.publicationStatus === 'Published' && submission.caseStatus === 'Resolved';
+
   const isSubmitDisabled =
     submitting ||
+    isHistoryLocked ||
     (activeTab === 'approve' && approvalBlockedReason !== null) ||
     (activeTab === 'link_or_unlink' && linkMode === 'link' && !canLinkCandidate) ||
     (activeTab === 'link_or_unlink' && linkMode === 'unlink' && !submission.linkedRoadIssueId) ||
@@ -306,6 +311,12 @@ export function DecisionPanel({
       {success && (
         <div className="alert alert-success" role="status">
           {success}
+        </div>
+      )}
+
+      {isHistoryLocked && (
+        <div className="alert alert-info" role="note">
+          Bu başvurunun çukuru çözülmüş. Geçmiş kayıt korunduğu için yeni karar verilemez.
         </div>
       )}
 

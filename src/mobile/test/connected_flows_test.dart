@@ -149,6 +149,17 @@ void main() {
     },
   );
 
+  test('closed retake request explains that no photo is needed', () {
+    InboxNotification item(bool invalid) => InboxNotification.fromJson({
+      'id': 'n1',
+      'kind': 'retake-request',
+      'payload': {'submissionId': 's1', 'mediaVersion': 1},
+      'invalid': invalid,
+    });
+    expect(item(true).description, contains('fotoğraf isteği kapandı'));
+    expect(item(false).description, startsWith('Yeni fotoğraf isteniyor.'));
+  });
+
   testWidgets(
     'invalid notification cannot open a decision; returned review is explained',
     (tester) async {

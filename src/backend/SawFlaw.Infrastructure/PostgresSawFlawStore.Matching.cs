@@ -217,7 +217,8 @@ public sealed partial class PostgresSawFlawStore
                     if (nearby.Issues.Count > 0)
                     {
                         newListVersion = await InsertCandidateListAsync(
-                            connection, transaction, job.SubmissionId, job.MediaVersion, currentListVersion + 1,
+                            connection, transaction, job.SubmissionId, job.MediaVersion,
+                            await NextListVersionAsync(connection, transaction, job.SubmissionId, cancellationToken),
                             nearby, visualScores, cancellationToken);
                     }
                 }
@@ -278,7 +279,8 @@ public sealed partial class PostgresSawFlawStore
                             "Invalid candidate match transition.");
 
                         newListVersion = await InsertCandidateListAsync(
-                            connection, transaction, job.SubmissionId, job.MediaVersion, currentListVersion + 1,
+                            connection, transaction, job.SubmissionId, job.MediaVersion,
+                            await NextListVersionAsync(connection, transaction, job.SubmissionId, cancellationToken),
                             nearby, visualScores, cancellationToken);
 
                         await WriteAuditLogAsync(
@@ -476,7 +478,7 @@ public sealed partial class PostgresSawFlawStore
 
         if (!unchanged)
         {
-            var nextVersion = currentListVersion + 1;
+            var nextVersion = await NextListVersionAsync(connection, transaction, job.SubmissionId, cancellationToken);
             await InsertCandidateListAsync(
                 connection, transaction, job.SubmissionId, job.MediaVersion, nextVersion,
                 nearby, visualScores, cancellationToken);
@@ -693,7 +695,7 @@ public sealed partial class PostgresSawFlawStore
                     && StatusTransitions.CanTransition(MatchStatus.CandidateFound, MatchStatus.AwaitingUser),
                     "Invalid stale refresh transition.");
 
-                activeListVersion = sub.CandidateListVersion + 1;
+                activeListVersion = await NextListVersionAsync(connection, transaction, sub.Id, cancellationToken);
                 var nearbyToWrite = liveNearby ?? new NearbyIssues([], locationPolicy.CandidateMaxRadiusMeters, false, locationPolicy.Version);
                 await InsertCandidateListAsync(
                     connection, transaction, sub.Id, sub.CurrentMediaVersion, activeListVersion,
@@ -911,7 +913,7 @@ public sealed partial class PostgresSawFlawStore
         // 1) Check idempotency in review_actions.
         await using (var idemCmd = new NpgsqlCommand("""
             SELECT ra.submission_id, ra.action, s.linked_road_issue_id, s.publication_status, s.match_status,
-                   r.id, ma.id
+                   r.id, ma.id, ra.request_hash
             FROM review_actions ra
             JOIN submissions s ON s.id = ra.submission_id
             LEFT JOIN reports r ON r.road_issue_id = s.linked_road_issue_id AND r.is_current
@@ -932,9 +934,11 @@ public sealed partial class PostgresSawFlawStore
                 var prevMatch = reader.GetString(4);
                 var prevReportId = reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5);
                 var prevCropId = reader.IsDBNull(6) ? (Guid?)null : reader.GetGuid(6);
+                // Rows written before the hash existed can only be compared by submission.
+                var sameRequest = reader.IsDBNull(7) || reader.GetString(7) == ApprovalHash(approval);
                 await reader.CloseAsync();
 
-                if (prevSubId == approval.SubmissionId && prevAction == "approve")
+                if (prevSubId == approval.SubmissionId && prevAction == "approve" && sameRequest)
                 {
                     await transaction.CommitAsync(cancellationToken);
                     return new AdminApprovalResult(
@@ -1180,7 +1184,7 @@ public sealed partial class PostgresSawFlawStore
                 && StatusTransitions.CanTransition(fromPub, PublicationStatus.Pending),
                 $"Invalid transition from {sub.MatchStatus}/{sub.PublicationStatus} back to AwaitingUser/Pending.");
 
-            var nextListVersion = sub.CandidateListVersion + 1;
+            var nextListVersion = await NextListVersionAsync(connection, transaction, sub.Id, cancellationToken);
             await InsertCandidateListAsync(
                 connection, transaction, sub.Id, sub.CurrentMediaVersion, nextListVersion,
                 nearby, null, cancellationToken);
@@ -1329,6 +1333,21 @@ public sealed partial class PostgresSawFlawStore
             sub.MatchStatus);
     }
 
+    // A new photo resets the submission's current list to 0 while older lists stay as history, so numbering
+    // continues from the highest stored list instead of the current one.
+    private static async Task<int> NextListVersionAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        Guid submissionId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT COALESCE(max(list_version), 0) + 1 FROM match_candidate_lists WHERE submission_id = @subId",
+            connection, transaction);
+        cmd.Parameters.AddWithValue("subId", submissionId);
+        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     private static async Task<int> InsertCandidateListAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -1454,6 +1473,9 @@ public sealed partial class PostgresSawFlawStore
         return existing;
     }
 
+    private static string ApprovalHash(AdminApproveSubmission approval) =>
+        RequestHash(new { approval.SubmissionId, approval.MediaVersion, approval.Reason });
+
     private static async Task InsertReviewActionAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -1461,14 +1483,15 @@ public sealed partial class PostgresSawFlawStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO review_actions(id, admin_user_id, submission_id, idempotency_key, action, reason)
-            VALUES (@id, @adminId, @subId, @key, 'approve', @reason)
+            INSERT INTO review_actions(id, admin_user_id, submission_id, idempotency_key, action, reason, request_hash)
+            VALUES (@id, @adminId, @subId, @key, 'approve', @reason, @hash)
             """, connection, transaction);
         cmd.Parameters.AddWithValue("id", Guid.NewGuid());
         cmd.Parameters.AddWithValue("adminId", approval.AdminUserId);
         cmd.Parameters.AddWithValue("subId", approval.SubmissionId);
         cmd.Parameters.AddWithValue("key", approval.IdempotencyKey);
         cmd.Parameters.AddWithValue("reason", (object?)approval.Reason ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("hash", ApprovalHash(approval));
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

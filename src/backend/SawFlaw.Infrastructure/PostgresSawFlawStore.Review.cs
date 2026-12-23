@@ -65,6 +65,7 @@ public sealed partial class PostgresSawFlawStore
              'updatedAt',s.updated_at,'processingStatus',s.processing_status,'publicationStatus',s.publication_status,
              'matchStatus',s.match_status,'activeMediaVersion',s.current_media_version,'rephotoRequested',s.rephoto_requested,
              'linkedRoadIssueId',s.linked_road_issue_id,'candidateListVersion',s.candidate_list_version,
+             'caseStatus',COALESCE((SELECT li.status FROM road_issues li WHERE li.id=s.linked_road_issue_id),'New'),
              'location',jsonb_build_object('latitude',ST_Y(s.location::geometry),'longitude',ST_X(s.location::geometry),
               'source',s.location_source,'accuracyMeters',s.location_accuracy_m,'measuredAt',s.measured_at),
              'mediaVersions',COALESCE((SELECT jsonb_agg(jsonb_build_object('version',m.version,'mediaAssetId',m.id,
@@ -101,7 +102,9 @@ public sealed partial class PostgresSawFlawStore
           SELECT COALESCE(jsonb_agg(jsonb_build_object('id',n.id,'kind',n.kind,'createdAt',n.created_at,
            'readAt',n.read_at,'payload',e.payload,'invalid',CASE WHEN n.kind='match-request'
              THEN s.id IS NULL OR s.match_status <> 'AwaitingUser' OR
-              COALESCE((e.payload->>'candidateListVersion')::integer,-1) <> s.candidate_list_version ELSE false END)
+              COALESCE((e.payload->>'candidateListVersion')::integer,-1) <> s.candidate_list_version
+             WHEN n.kind='retake-request' THEN s.id IS NULL OR NOT s.rephoto_requested OR
+              COALESCE((e.payload->>'mediaVersion')::integer,-1) <> s.current_media_version ELSE false END)
            ORDER BY n.created_at DESC,n.id),'[]'::jsonb)
           FROM notifications n JOIN outbox_events e ON e.id=n.source_event_id
           LEFT JOIN submissions s ON e.aggregate_type='Submission' AND s.id=e.aggregate_id WHERE n.user_id=@user
@@ -217,6 +220,13 @@ public sealed partial class PostgresSawFlawStore
                 if (!await r.ReadAsync(ct)) return Result(404,new { errorCode="not_found" });
                 owner=r.GetGuid(0); pub=r.GetString(1); match=r.GetString(2);
                 linked=r.IsDBNull(3)?null:r.GetGuid(3); version=r.GetInt32(4);
+            }
+            // A published submission of a resolved issue is that issue's history and must not change (K07).
+            // An unpublished one can still be decided, otherwise it would stay in review forever.
+            if (linked is not null && pub=="Published")
+            {
+                await using var closed=ReviewCommand("SELECT status='Resolved' FROM road_issues WHERE id=@issue",c,t,("issue",linked.Value));
+                if (await closed.ExecuteScalarAsync(ct) is true) return Result(409,new { errorCode="issue_resolved" });
             }
             if ((d.Type=="reject" && pub=="Rejected") || (d.Type=="unlink_issue" && linked is null) ||
                 (d.Type=="link_issue" && linked==d.TargetRoadIssueId))

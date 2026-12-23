@@ -518,6 +518,30 @@ describe('SawFlaw Admin Panel — Real API integration & behavior', () => {
     expect(revokeSpy).toHaveBeenCalledWith('blob:media-2');
   });
 
+  it('locks every decision for a published submission of a resolved issue', async () => {
+    const user = userEvent.setup();
+    const onSubmitDecision = vi.fn();
+    render(
+      <DecisionPanel
+        submission={makeDetail({
+          publicationStatus: 'Published',
+          linkedRoadIssueId: ISSUE_1,
+          caseStatus: 'Resolved',
+        })}
+        isMock={false}
+        onSubmitDecision={onSubmitDecision}
+      />,
+    );
+
+    expect(screen.getByText(/geçmiş kayıt korunduğu için/i)).toBeInTheDocument();
+    for (const tab of screen.getAllByRole('tab')) {
+      await user.click(tab);
+      const submit = document.querySelector('form button[type="submit"]');
+      expect(submit).toBeDisabled();
+    }
+    expect(onSubmitDecision).not.toHaveBeenCalled();
+  });
+
   it('disables approval when active media lacks primary detection or crop and keeps mock mode explicitly labeled', async () => {
     const user = userEvent.setup();
     const noCropSub = makeDetail();

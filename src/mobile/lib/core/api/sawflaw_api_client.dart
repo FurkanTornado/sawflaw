@@ -635,9 +635,11 @@ class InboxNotification {
   final bool invalid;
   final DateTime? readAt;
   String? get submissionId => payload['submissionId'] as String?;
-  String? get invalidReason => invalid
-      ? 'Eşleşme listesi veya başvuru durumu değişti; bu istek artık yanıtlanamaz.'
-      : null;
+  String? get invalidReason => !invalid
+      ? null
+      : kind == 'retake-request'
+      ? 'Bu fotoğraf isteği kapandı; yeni fotoğraf göndermen gerekmiyor.'
+      : 'Eşleşme listesi veya başvuru durumu değişti; bu istek artık yanıtlanamaz.';
   String get description {
     if (invalid) return invalidReason!;
     if (payload['outcome'] == 'ReturnedToReview') {

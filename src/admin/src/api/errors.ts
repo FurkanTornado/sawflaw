@@ -77,6 +77,8 @@ function mapConflictMessage(errorCode: string | null): string {
       return 'Bu başvuru için zaten açık bir yeniden fotoğraf talebi var. Güncel detay yenilendi.';
     case 'analysis_in_progress':
       return 'Analiz sürerken konum düzeltilemez. Analiz tamamlandıktan sonra tekrar deneyin; güncel detay yenilendi.';
+    case 'issue_resolved':
+      return 'Bu başvurunun çukuru çözülmüş; geçmiş kayıt değiştirilemez. Güncel detay yenilendi.';
     case 'not_active':
       return 'Bu çukur kaydı artık aktif değil (çözülmüş veya arşivlenmiş). Güncel detay yenilendi.';
     case 'idempotency_conflict':
