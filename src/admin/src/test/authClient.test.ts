@@ -8,7 +8,7 @@ function createFakeJwt(payload: Record<string, unknown>): string {
 }
 
 describe('loginWithApi', () => {
-  it('authenticates an admin user via POST /api/auth/login', async () => {
+  it('authenticates an admin user via POST /api/auth/login using configured base URL', async () => {
     const token = createFakeJwt({
       sub: '00000000-0000-0000-0000-000000000001',
       email: 'admin@sawflaw.local',
@@ -26,10 +26,15 @@ describe('loginWithApi', () => {
       ),
     );
 
-    const session = await loginWithApi('admin@sawflaw.local', 'super-secret-password', fetchMock);
+    const session = await loginWithApi(
+      'admin@sawflaw.local',
+      'super-secret-password',
+      fetchMock,
+      'https://api.example.test/',
+    );
 
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/auth/login',
+      'https://api.example.test/api/auth/login',
       expect.objectContaining({ method: 'POST' }),
     );
     expect(session.mode).toBe('api');
@@ -63,14 +68,21 @@ describe('loginWithApi', () => {
     } satisfies Partial<AuthError>);
   });
 
-  it('returns invalid_credentials on HTTP 401', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
-
+  it('returns invalid_credentials on HTTP 401 and network error when unreachable', async () => {
+    const unauthorizedFetch = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
     await expect(
-      loginWithApi('admin@sawflaw.local', 'wrong-password', fetchMock),
+      loginWithApi('admin@sawflaw.local', 'wrong-password', unauthorizedFetch),
     ).rejects.toMatchObject({
       name: 'AuthError',
       code: 'invalid_credentials',
+    } satisfies Partial<AuthError>);
+
+    const offlineFetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(
+      loginWithApi('admin@sawflaw.local', 'super-secret-password', offlineFetch),
+    ).rejects.toMatchObject({
+      name: 'AuthError',
+      code: 'network',
     } satisfies Partial<AuthError>);
   });
 });

@@ -5,9 +5,14 @@ import type { AdminSession } from '../types/admin';
 interface LoginViewProps {
   onLogin: (session: AdminSession) => void;
   loginFn?: (email: string, password: string) => Promise<AdminSession>;
+  sessionNotice?: string | null;
 }
 
-export function LoginView({ onLogin, loginFn = loginWithApi }: LoginViewProps) {
+export function LoginView({
+  onLogin,
+  loginFn = loginWithApi,
+  sessionNotice = null,
+}: LoginViewProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -32,6 +37,8 @@ export function LoginView({ onLogin, loginFn = loginWithApi }: LoginViewProps) {
     onLogin(createMockAdminSession(email.trim() || 'admin@sawflaw.local'));
   }
 
+  const displayedError = error ?? sessionNotice;
+
   return (
     <main className="login-shell">
       <section className="login-card" aria-label="Yönetici girişi">
@@ -46,14 +53,13 @@ export function LoginView({ onLogin, loginFn = loginWithApi }: LoginViewProps) {
         </div>
 
         <div className="alert alert-info">
-          <strong>Bağlantı durumu:</strong> Giriş gerçek API (<code>POST /api/auth/login</code>) ile
-          çalışır. İnceleme listesi ve karar yazımları henüz backend uçları hazır olmadığı için{' '}
-          <strong>MOCK</strong> istemci ile gösterilir.
+          <strong>Canlı API bağlantısı:</strong> Yönetici girişi, inceleme listesi, detay ve tüm
+          karar işlemleri gerçek SawFlaw API üzerinden çalışır.
         </div>
 
-        {error && (
+        {displayedError && (
           <div className="alert alert-error" role="alert">
-            {error}
+            {displayedError}
           </div>
         )}
 
@@ -104,7 +110,8 @@ export function LoginView({ onLogin, loginFn = loginWithApi }: LoginViewProps) {
           Backend olmadan Mock Oturumla Önizle
         </button>
         <p className="muted small" style={{ marginTop: 8, marginBottom: 0 }}>
-          Mock oturum yalnızca arayüz incelemesi içindir; gerçek kimlik doğrulama yerine geçmez.
+          Mock önizleme yalnızca arayüz incelemesi içindir; gerçek oturum hiçbir zaman sahte veriye
+          düşmez.
         </p>
       </section>
     </main>

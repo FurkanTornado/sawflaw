@@ -1,19 +1,108 @@
-import { useState } from 'react';
-import type { ReviewSubmission } from '../types/admin';
-import { formatDateTime } from '../utils/statusLabels';
+import { useEffect, useState } from 'react';
+import { AdminApiError, isAbortError } from '../api/errors';
+import type { ReviewSubmissionDetail } from '../types/admin';
+import {
+  PROCESSING_LABELS,
+  formatDateTime,
+  getLatestAnalysis,
+  shortId,
+} from '../utils/statusLabels';
 
 interface MediaInspectorProps {
-  submission: ReviewSubmission;
+  submission: ReviewSubmissionDetail;
+  fetchMediaUrl: (url: string, signal?: AbortSignal) => Promise<string>;
+  onAuthError?: (error: AdminApiError) => void;
 }
 
-export function MediaInspector({ submission }: MediaInspectorProps) {
+type MediaLoadState =
+  | { status: 'idle'; src: null; error: null }
+  | { status: 'loading'; src: null; error: null }
+  | { status: 'loaded'; src: string; error: null }
+  | { status: 'error'; src: null; error: string };
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
+export function MediaInspector({
+  submission,
+  fetchMediaUrl,
+  onAuthError,
+}: MediaInspectorProps) {
   const [selectedVersion, setSelectedVersion] = useState<number>(submission.activeMediaVersion);
   const [viewMode, setViewMode] = useState<'raw' | 'crop'>('raw');
   const [showBoxes, setShowBoxes] = useState(true);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [mediaState, setMediaState] = useState<MediaLoadState>({
+    status: 'idle',
+    src: null,
+    error: null,
+  });
+
+  useEffect(() => {
+    setSelectedVersion(submission.activeMediaVersion);
+  }, [submission.id, submission.activeMediaVersion]);
 
   const currentMedia =
     submission.mediaVersions.find((m) => m.version === selectedVersion) ??
     submission.mediaVersions[submission.mediaVersions.length - 1];
+
+  const targetUrl = currentMedia
+    ? viewMode === 'raw'
+      ? currentMedia.imageUrl
+      : currentMedia.cropUrl
+    : null;
+
+  useEffect(() => {
+    setNaturalSize(null);
+
+    if (!targetUrl) {
+      setMediaState({ status: 'idle', src: null, error: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    let createdBlobUrl: string | null = null;
+
+    setMediaState({ status: 'loading', src: null, error: null });
+
+    fetchMediaUrl(targetUrl, controller.signal)
+      .then((resolvedUrl) => {
+        if (controller.signal.aborted) {
+          if (resolvedUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(resolvedUrl);
+          }
+          return;
+        }
+        if (resolvedUrl.startsWith('blob:')) {
+          createdBlobUrl = resolvedUrl;
+        }
+        setMediaState({ status: 'loaded', src: resolvedUrl, error: null });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || isAbortError(error)) {
+          return;
+        }
+        if (error instanceof AdminApiError && error.kind === 'unauthorized') {
+          onAuthError?.(error);
+          return;
+        }
+        setMediaState({
+          status: 'error',
+          src: null,
+          error: error instanceof Error ? error.message : 'Görsel yüklenemedi.',
+        });
+      });
+
+    return () => {
+      controller.abort();
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+      }
+    };
+  }, [targetUrl, fetchMediaUrl, onAuthError, reloadNonce]);
 
   if (!currentMedia) {
     return (
@@ -23,6 +112,20 @@ export function MediaInspector({ submission }: MediaInspectorProps) {
       </section>
     );
   }
+
+  const latestAnalysis = getLatestAnalysis(currentMedia);
+  const detections = latestAnalysis?.detections ?? [];
+  const imageWidth = currentMedia.width ?? naturalSize?.width ?? null;
+  const imageHeight = currentMedia.height ?? naturalSize?.height ?? null;
+  const canRenderBoxes =
+    viewMode === 'raw' &&
+    showBoxes &&
+    mediaState.status === 'loaded' &&
+    detections.length > 0 &&
+    imageWidth !== null &&
+    imageWidth > 0 &&
+    imageHeight !== null &&
+    imageHeight > 0;
 
   return (
     <section className="card" aria-label="Fotoğraf ve tespit kutuları">
@@ -60,9 +163,7 @@ export function MediaInspector({ submission }: MediaInspectorProps) {
 
       {submission.mediaVersions.length > 1 && (
         <div className="toolbar-row" style={{ marginBottom: 12 }}>
-          <span className="small muted">
-            Medya sürümleri (K08 — eski fotoğraf korunur):
-          </span>
+          <span className="small muted">Medya sürümleri (K08 — eski fotoğraf korunur):</span>
           <div className="badge-row">
             {submission.mediaVersions.map((media) => (
               <button
@@ -80,68 +181,105 @@ export function MediaInspector({ submission }: MediaInspectorProps) {
       )}
 
       <div className="media-stage">
-        <img
-          src={viewMode === 'raw' ? currentMedia.imageDataUrl : currentMedia.cropDataUrl}
-          alt={
-            viewMode === 'raw'
-              ? `${submission.code} ham sentetik görsel v${currentMedia.version}`
-              : `${submission.code} esas tespit kırpım önizlemesi`
-          }
-        />
-
-        {viewMode === 'raw' && showBoxes && currentMedia.detections.length > 0 && (
-          <div className="bbox-overlay" aria-label="AI tespit kutuları">
-            {currentMedia.detections.map((box) => (
-              <div
-                key={box.id}
-                className={`bbox-rect ${box.isPrimary ? 'bbox-rect-primary' : ''}`}
-                style={{
-                  left: `${box.x * 100}%`,
-                  top: `${box.y * 100}%`,
-                  width: `${box.width * 100}%`,
-                  height: `${box.height * 100}%`,
-                }}
-              >
-                <span className="bbox-tag">
-                  {box.isPrimary ? 'Esas · ' : ''}
-                  {box.label} ({Math.round(box.confidence * 100)}%)
-                </span>
-              </div>
-            ))}
+        {viewMode === 'crop' && !currentMedia.cropUrl ? (
+          <div className="media-placeholder">
+            <span>Bu medya sürümü için esas kırpım henüz üretilmedi.</span>
           </div>
-        )}
-      </div>
+        ) : mediaState.status === 'loading' || mediaState.status === 'idle' ? (
+          <div className="media-placeholder">
+            <span>Görsel yetkili istekle yükleniyor…</span>
+          </div>
+        ) : mediaState.status === 'error' ? (
+          <div className="media-placeholder" role="alert">
+            <span>{mediaState.error}</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setReloadNonce((prev) => prev + 1)}
+            >
+              Görseli Tekrar Yükle
+            </button>
+          </div>
+        ) : (
+          <>
+            <img
+              src={mediaState.src}
+              alt={
+                viewMode === 'raw'
+                  ? `SUB-${shortId(submission.id)} ham görsel v${currentMedia.version}`
+                  : `SUB-${shortId(submission.id)} esas tespit kırpımı v${currentMedia.version}`
+              }
+              onLoad={(event) => {
+                const img = event.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+                }
+              }}
+            />
 
-      <div className="small muted" style={{ marginTop: 10 }}>
-        {currentMedia.analysisNote}
+            {canRenderBoxes && (
+              <div className="bbox-overlay" aria-label="AI tespit kutuları">
+                {detections.map((box) => (
+                  <div
+                    key={box.id}
+                    className={`bbox-rect ${box.isPrimary ? 'bbox-rect-primary' : ''}`}
+                    style={{
+                      left: `${clampPercent((box.x / imageWidth) * 100)}%`,
+                      top: `${clampPercent((box.y / imageHeight) * 100)}%`,
+                      width: `${clampPercent((box.width / imageWidth) * 100)}%`,
+                      height: `${clampPercent((box.height / imageHeight) * 100)}%`,
+                    }}
+                  >
+                    <span className="bbox-tag">
+                      {box.isPrimary ? 'Esas · ' : ''}
+                      D40 ({Math.round(box.confidence * 100)}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       <div className="kv-grid" style={{ marginTop: 12 }}>
         <div>
-          <span className="kv-label">Kaynak / Sürüm</span>
+          <span className="kv-label">Medya Sürümü</span>
           <span className="kv-value">
-            {currentMedia.captureSource === 'camera' ? 'Kamera' : 'Galeri'} · v{currentMedia.version}
+            v{currentMedia.version}
+            {currentMedia.version === submission.activeMediaVersion ? ' (Aktif)' : ' (Arşiv)'}
           </span>
         </div>
         <div>
-          <span className="kv-label">Yükleme / EXIF</span>
+          <span className="kv-label">Yükleme Zamanı</span>
+          <span className="kv-value">{formatDateTime(currentMedia.uploadedAt)}</span>
+        </div>
+        <div>
+          <span className="kv-label">Analiz / Model</span>
           <span className="kv-value">
-            {formatDateTime(currentMedia.uploadedAt)} ·{' '}
-            {currentMedia.exifStripped ? 'EXIF temizlendi' : 'EXIF kontrol bekleniyor'}
+            {latestAnalysis
+              ? `${PROCESSING_LABELS[latestAnalysis.status].label}${latestAnalysis.modelVersion ? ` · ${latestAnalysis.modelVersion}` : ''}`
+              : 'Analiz kaydı yok'}
           </span>
         </div>
         <div>
           <span className="kv-label">Tespit Sayısı</span>
           <span className="kv-value">
-            {currentMedia.detections.length === 0
+            {detections.length === 0
               ? '0 tespit (otomatik ret yok)'
-              : `${currentMedia.detections.length} tespit kutusu`}
+              : `${detections.length} tespit kutusu`}
           </span>
         </div>
         <div>
           <span className="kv-label">Görsel Boyutu</span>
           <span className="kv-value">
-            {currentMedia.imageWidth} × {currentMedia.imageHeight} px (sentetik)
+            {imageWidth && imageHeight ? `${imageWidth} × ${imageHeight} px` : 'Bilinmiyor'}
+          </span>
+        </div>
+        <div>
+          <span className="kv-label">Esas Kırpım</span>
+          <span className="kv-value">
+            {currentMedia.cropUrl ? 'Hazır (EXIF temiz · yetkili erişim)' : 'Henüz üretilmedi'}
           </span>
         </div>
       </div>

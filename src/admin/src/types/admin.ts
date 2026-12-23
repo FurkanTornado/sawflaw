@@ -9,90 +9,7 @@ export type MatchStatus =
   | 'ConfirmedDifferent'
   | 'ManualReview';
 export type CaseStatus = 'New' | 'Investigating' | 'Resolved' | 'Archived';
-
-export type CaptureSource = 'camera' | 'gallery';
-
-export interface DetectionBox {
-  id: string;
-  label: string;
-  confidence: number;
-  /** Normalized 0..1 coordinates in orientation-corrected image space */
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  isPrimary: boolean;
-}
-
-export interface MediaVersion {
-  version: number;
-  mediaAssetId: string;
-  uploadedAt: string;
-  captureSource: CaptureSource;
-  imageWidth: number;
-  imageHeight: number;
-  imageDataUrl: string;
-  cropDataUrl: string;
-  detections: DetectionBox[];
-  analysisNote: string;
-  exifStripped: boolean;
-}
-
-export interface LocationInfo {
-  gpsLatitude: number;
-  gpsLongitude: number;
-  accuracyMeters: number;
-  measuredAt: string;
-  pinLatitude: number;
-  pinLongitude: number;
-  addressLabel: string;
-  source: 'gps' | 'pin' | 'gallery_pin';
-}
-
-export interface NearbyCandidate {
-  roadIssueId: string;
-  code: string;
-  title: string;
-  distanceMeters: number;
-  visualScore: number;
-  confirmingUsers: number;
-  latitude: number;
-  longitude: number;
-  caseStatus: CaseStatus;
-}
-
-export interface AuditEntry {
-  id: string;
-  timestamp: string;
-  actorEmail: string;
-  action: string;
-  beforeSummary: string;
-  afterSummary: string;
-  reason: string;
-  isMock: boolean;
-}
-
-export interface ReviewSubmission {
-  id: string;
-  code: string;
-  ownerLabel: string;
-  createdAt: string;
-  updatedAt: string;
-  description: string;
-  reviewReason: string;
-  processingStatus: ProcessingStatus;
-  publicationStatus: PublicationStatus;
-  matchStatus: MatchStatus;
-  caseStatus: CaseStatus;
-  activeMediaVersion: number;
-  rephotoRequested: boolean;
-  linkedRoadIssueId: string | null;
-  linkedRoadIssueCode: string | null;
-  mediaVersions: MediaVersion[];
-  location: LocationInfo;
-  candidates: NearbyCandidate[];
-  auditLog: AuditEntry[];
-}
+export type LocationSource = 'gps' | 'exif' | 'pin';
 
 export type ReviewFilterKey =
   | 'all'
@@ -103,14 +20,156 @@ export type ReviewFilterKey =
   | 'rejected'
   | 'resolved';
 
+export interface ReviewListQuery {
+  filter: ReviewFilterKey;
+  search: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface ReviewListItem {
+  id: string;
+  processingStatus: ProcessingStatus;
+  publicationStatus: PublicationStatus;
+  matchStatus: MatchStatus;
+  activeMediaVersion: number;
+  rephotoRequested: boolean;
+  linkedRoadIssueId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  latitude: number | null;
+  longitude: number | null;
+  caseStatus: CaseStatus;
+  ownerEmail: string;
+}
+
+export interface ReviewListPage {
+  total: number;
+  page: number;
+  pageSize: number;
+  items: ReviewListItem[];
+}
+
+export interface DetectionBox {
+  id: string;
+  detectionIndex: number;
+  confidence: number;
+  /** Pixel coordinates in orientation-corrected image space */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
+export interface MediaAnalysisRun {
+  id: string;
+  status: ProcessingStatus;
+  modelVersion: string | null;
+  detections: DetectionBox[];
+}
+
+export interface MediaVersion {
+  version: number;
+  mediaAssetId: string;
+  uploadedAt: string;
+  width: number | null;
+  height: number | null;
+  imageUrl: string;
+  cropUrl: string | null;
+  analyses: MediaAnalysisRun[];
+}
+
+export interface SubmissionLocation {
+  latitude: number | null;
+  longitude: number | null;
+  source: LocationSource | null;
+  accuracyMeters: number | null;
+  measuredAt: string | null;
+}
+
+export interface NearbyCandidate {
+  roadIssueId: string;
+  version: number;
+  status: CaseStatus;
+  latitude: number;
+  longitude: number;
+  distanceMeters: number;
+  visualScore: number | null;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  actorEmail: string | null;
+  action: string;
+  reason: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+}
+
+export interface ReviewSubmissionDetail {
+  id: string;
+  ownerUserId: string;
+  ownerEmail: string;
+  createdAt: string;
+  updatedAt: string;
+  processingStatus: ProcessingStatus;
+  publicationStatus: PublicationStatus;
+  matchStatus: MatchStatus;
+  activeMediaVersion: number;
+  rephotoRequested: boolean;
+  linkedRoadIssueId: string | null;
+  candidateListVersion: number;
+  /** Enriched from list response when detail endpoint omits RoadIssue status */
+  caseStatus?: CaseStatus | null;
+  location: SubmissionLocation;
+  mediaVersions: MediaVersion[];
+  candidates: NearbyCandidate[];
+  auditLog: AuditEntry[];
+}
+
 export type AdminDecisionPayload =
-  | { type: 'approve'; reason: string; privacyVerified: boolean }
+  | { type: 'approve'; reason: string; privacyVerified: true; mediaVersion: number }
   | { type: 'reject'; reason: string }
   | { type: 'request_rephoto'; reason: string }
-  | { type: 'link_issue'; reason: string; targetRoadIssueId: string }
+  | {
+      type: 'link_issue';
+      reason: string;
+      targetRoadIssueId: string;
+      candidateListVersion: number;
+    }
   | { type: 'unlink_issue'; reason: string }
   | { type: 'adjust_location'; reason: string; latitude: number; longitude: number }
-  | { type: 'resolve_issue'; reason: string };
+  | { type: 'resolve_issue'; reason: string; roadIssueId: string };
+
+export interface ApproveResponse {
+  submissionId: string;
+  roadIssueId: string | null;
+  reportId: string | null;
+  cropAssetId: string | null;
+  cropUrl: string | null;
+  publicationStatus: PublicationStatus;
+  matchStatus: MatchStatus;
+  replayed: boolean;
+}
+
+export interface ReviewDecisionResponse {
+  submissionId: string;
+  action: string;
+}
+
+export interface ResolveIssueResponse {
+  roadIssueId: string;
+  status: CaseStatus;
+}
+
+export interface DecisionExecutionResult {
+  action: AdminDecisionPayload['type'];
+  roadIssueId?: string | null;
+  reportId?: string | null;
+  replayed?: boolean;
+}
 
 export interface AdminSession {
   accessToken: string | null;

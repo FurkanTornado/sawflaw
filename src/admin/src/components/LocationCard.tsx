@@ -1,23 +1,32 @@
-import type { ReviewSubmission } from '../types/admin';
-import { CASE_LABELS, formatCoords, formatDateTime } from '../utils/statusLabels';
+import type { ReviewSubmissionDetail } from '../types/admin';
+import {
+  CASE_LABELS,
+  formatCoords,
+  formatDateTime,
+  formatLocationSource,
+  shortId,
+} from '../utils/statusLabels';
 
 interface LocationCardProps {
-  submission: ReviewSubmission;
+  submission: ReviewSubmissionDetail;
 }
 
 export function LocationCard({ submission }: LocationCardProps) {
   const { location, candidates } = submission;
-
-  const sourceLabel =
-    location.source === 'gps'
-      ? 'Cihaz GPS'
-      : location.source === 'gallery_pin'
-        ? 'Galeri + Elle Pin'
-        : 'Kullanıcı Pini';
+  const hasCoordinates = location.latitude !== null && location.longitude !== null;
 
   return (
     <section className="card" aria-label="Konum ve yakın adaylar">
-      <h3 className="card-title">Konum ve Yakın Adaylar</h3>
+      <div className="toolbar-row">
+        <h3 className="card-title" style={{ marginBottom: 0 }}>
+          Konum ve Yakın Adaylar
+        </h3>
+        {submission.candidateListVersion > 0 && (
+          <span className="badge badge-neutral">
+            Aday Sürümü: v{submission.candidateListVersion}
+          </span>
+        )}
+      </div>
 
       <div className="mini-map" aria-label="Şematik konum önizlemesi">
         <svg viewBox="0 0 360 170" width="100%" height="100%">
@@ -26,59 +35,66 @@ export function LocationCard({ submission }: LocationCardProps) {
           <path d="M 110 0 L 145 170" stroke="#D1DFE3" strokeWidth="10" />
           <path d="M 245 0 L 220 170" stroke="#D1DFE3" strokeWidth="8" />
 
-          {/* GPS accuracy ring */}
-          <circle cx="176" cy="88" r="24" fill="#176BF2" opacity="0.14" />
-          {/* GPS point */}
-          <circle cx="176" cy="88" r="5" fill="#176BF2" />
-          {/* Pin point */}
-          <circle cx="192" cy="80" r="6" fill="#13243F" stroke="#FFFFFF" strokeWidth="2" />
+          {hasCoordinates ? (
+            <>
+              <circle cx="176" cy="84" r="24" fill="#176BF2" opacity="0.14" />
+              <circle cx="176" cy="84" r="6" fill="#13243F" stroke="#FFFFFF" strokeWidth="2" />
 
-          {candidates.slice(0, 3).map((candidate, index) => {
-            const cx = 235 + index * 32;
-            const cy = 62 + index * 26;
-            return (
-              <g key={candidate.roadIssueId}>
-                <circle cx={cx} cy={cy} r="6" fill="#0D956A" stroke="#FFFFFF" strokeWidth="2" />
-                <text
-                  x={cx + 9}
-                  y={cy + 4}
-                  fontSize="10"
-                  fontWeight="600"
-                  fill="#13243F"
-                  fontFamily="Inter, sans-serif"
-                >
-                  {candidate.code}
-                </text>
-              </g>
-            );
-          })}
+              {candidates.slice(0, 3).map((candidate, index) => {
+                const cx = 232 + index * 34;
+                const cy = 58 + index * 26;
+                return (
+                  <g key={candidate.roadIssueId}>
+                    <circle cx={cx} cy={cy} r="6" fill="#0D956A" stroke="#FFFFFF" strokeWidth="2" />
+                    <text
+                      x={cx + 9}
+                      y={cy + 4}
+                      fontSize="10"
+                      fontWeight="600"
+                      fill="#13243F"
+                      fontFamily="Inter, sans-serif"
+                    >
+                      {shortId(candidate.roadIssueId)}
+                    </text>
+                  </g>
+                );
+              })}
 
-          <text x="12" y="156" fontSize="10.5" fill="#63738B" fontFamily="Inter, sans-serif">
-            Mavi: GPS · Lacivert: Pin · Yeşil: Aktif Aday (şematik)
-          </text>
+              <text x="12" y="156" fontSize="10.5" fill="#63738B" fontFamily="Inter, sans-serif">
+                Lacivert: Başvuru konumu · Yeşil: Aktif Aday (şematik)
+              </text>
+            </>
+          ) : (
+            <text
+              x="180"
+              y="90"
+              textAnchor="middle"
+              fontSize="12"
+              fill="#63738B"
+              fontFamily="Inter, sans-serif"
+            >
+              Başvuruda konum koordinatı bulunmuyor
+            </text>
+          )}
         </svg>
       </div>
 
       <div className="kv-grid">
         <div>
-          <span className="kv-label">Adres / Bölge</span>
-          <span className="kv-value">{location.addressLabel}</span>
+          <span className="kv-label">Koordinat</span>
+          <span className="kv-value">{formatCoords(location.latitude, location.longitude)}</span>
         </div>
         <div>
           <span className="kv-label">Konum Kaynağı</span>
-          <span className="kv-value">{sourceLabel}</span>
-        </div>
-        <div>
-          <span className="kv-label">GPS Koordinatı</span>
-          <span className="kv-value">{formatCoords(location.gpsLatitude, location.gpsLongitude)}</span>
-        </div>
-        <div>
-          <span className="kv-label">Düzeltilmiş Pin</span>
-          <span className="kv-value">{formatCoords(location.pinLatitude, location.pinLongitude)}</span>
+          <span className="kv-value">{formatLocationSource(location.source)}</span>
         </div>
         <div>
           <span className="kv-label">GPS Doğruluğu</span>
-          <span className="kv-value">±{location.accuracyMeters.toFixed(1)} m</span>
+          <span className="kv-value">
+            {location.accuracyMeters !== null
+              ? `±${location.accuracyMeters.toFixed(1)} m`
+              : 'Belirtilmedi'}
+          </span>
         </div>
         <div>
           <span className="kv-label">Ölçüm Zamanı</span>
@@ -99,19 +115,23 @@ export function LocationCard({ submission }: LocationCardProps) {
         ) : (
           <div className="audit-list">
             {candidates.slice(0, 3).map((candidate) => {
-              const status = CASE_LABELS[candidate.caseStatus];
+              const status = CASE_LABELS[candidate.status];
               return (
                 <div key={candidate.roadIssueId} className="audit-item">
                   <div className="audit-head">
                     <strong>
-                      {candidate.code} · {candidate.title}
+                      ISS-{shortId(candidate.roadIssueId)} · v{candidate.version}
                     </strong>
                     <span className={`badge badge-${status.tone}`}>{status.label}</span>
                   </div>
                   <div className="small muted">
-                    Mesafe: {candidate.distanceMeters} m · Görsel skor:{' '}
-                    {Math.round(candidate.visualScore * 100)}% · Doğrulayan kullanıcı:{' '}
-                    {candidate.confirmingUsers}
+                    Mesafe: {candidate.distanceMeters.toFixed(1)} m · Görsel skor:{' '}
+                    {candidate.visualScore !== null
+                      ? `${Math.round(candidate.visualScore * 100)}%`
+                      : 'Hesaplanmadı'}
+                  </div>
+                  <div className="mono-id" style={{ marginTop: 4 }}>
+                    {candidate.roadIssueId} · {formatCoords(candidate.latitude, candidate.longitude)}
                   </div>
                 </div>
               );

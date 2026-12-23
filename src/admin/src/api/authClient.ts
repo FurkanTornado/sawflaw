@@ -1,4 +1,5 @@
 import type { AdminSession } from '../types/admin';
+import { buildApiUrl, getApiBaseUrl } from './config';
 
 interface LoginApiResponse {
   accessToken: string;
@@ -52,6 +53,7 @@ export async function loginWithApi(
   email: string,
   password: string,
   fetchImpl: typeof fetch = fetch,
+  apiBaseUrl: string = getApiBaseUrl(),
 ): Promise<AdminSession> {
   const trimmedEmail = email.trim();
   if (!trimmedEmail || !password) {
@@ -60,7 +62,7 @@ export async function loginWithApi(
 
   let response: Response;
   try {
-    response = await fetchImpl('/api/auth/login', {
+    response = await fetchImpl(buildApiUrl('/api/auth/login', apiBaseUrl), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -69,13 +71,20 @@ export async function loginWithApi(
     });
   } catch {
     throw new AuthError(
-      'API sunucusuna ulaşılamadı (/api/auth/login). Backend çalışmıyorsa aşağıdaki mock oturum seçeneğini kullanabilirsiniz.',
+      'API sunucusuna bağlanılamadı (/api/auth/login). Sunucu adresini ve bağlantınızı kontrol edin.',
       'network',
     );
   }
 
   if (response.status === 401) {
     throw new AuthError('E-posta veya parola hatalı.', 'invalid_credentials');
+  }
+
+  if (response.status === 403) {
+    throw new AuthError(
+      'Bu hesap yönetici (admin) yetkisine sahip değil. Panel yalnızca admin rolüne açıktır.',
+      'forbidden_role',
+    );
   }
 
   if (!response.ok) {
@@ -85,7 +94,13 @@ export async function loginWithApi(
     );
   }
 
-  const data = (await response.json()) as Partial<LoginApiResponse>;
+  let data: Partial<LoginApiResponse>;
+  try {
+    data = (await response.json()) as Partial<LoginApiResponse>;
+  } catch {
+    throw new AuthError('Sunucudan geçerli oturum yanıtı alınamadı.', 'invalid_response');
+  }
+
   if (!data.accessToken || !data.expiresAt) {
     throw new AuthError('Sunucudan geçerli oturum yanıtı alınamadı.', 'invalid_response');
   }

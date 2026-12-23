@@ -1,39 +1,369 @@
 import type {
   AdminDecisionPayload,
+  ApproveResponse,
+  CaseStatus,
+  DecisionExecutionResult,
+  ResolveIssueResponse,
+  ReviewDecisionResponse,
   ReviewFilterKey,
-  ReviewSubmission,
+  ReviewListItem,
+  ReviewListPage,
+  ReviewListQuery,
+  ReviewSubmissionDetail,
 } from '../types/admin';
 import { createSyntheticCropPreview, createSyntheticRoadScene } from '../utils/syntheticImages';
+import { buildApiUrl, getApiBaseUrl } from './config';
+import { AdminApiError, createNetworkError, isAbortError, parseApiErrorResponse } from './errors';
 
 export interface AdminApiClient {
   readonly isMock: boolean;
-  readonly mockEndpoints: readonly string[];
-  listReviewSubmissions(filter?: ReviewFilterKey, query?: string): Promise<ReviewSubmission[]>;
-  getSubmissionDetail(id: string): Promise<ReviewSubmission | null>;
+  listReviewSubmissions(query: ReviewListQuery, signal?: AbortSignal): Promise<ReviewListPage>;
+  getSubmissionDetail(id: string, signal?: AbortSignal): Promise<ReviewSubmissionDetail>;
+  fetchMediaUrl(url: string, signal?: AbortSignal): Promise<string>;
+  approveSubmission(
+    submissionId: string,
+    body: { reason: string; mediaVersion: number },
+    idempotencyKey: string,
+  ): Promise<ApproveResponse>;
+  rejectSubmission(
+    submissionId: string,
+    reason: string,
+    idempotencyKey: string,
+  ): Promise<ReviewDecisionResponse>;
+  requestRephoto(
+    submissionId: string,
+    reason: string,
+    idempotencyKey: string,
+  ): Promise<ReviewDecisionResponse>;
+  linkSubmission(
+    submissionId: string,
+    body: { reason: string; targetRoadIssueId: string; candidateListVersion: number },
+    idempotencyKey: string,
+  ): Promise<ReviewDecisionResponse>;
+  unlinkSubmission(
+    submissionId: string,
+    reason: string,
+    idempotencyKey: string,
+  ): Promise<ReviewDecisionResponse>;
+  adjustSubmissionLocation(
+    submissionId: string,
+    body: { reason: string; latitude: number; longitude: number },
+    idempotencyKey: string,
+  ): Promise<ReviewDecisionResponse>;
+  resolveRoadIssue(
+    roadIssueId: string,
+    reason: string,
+    idempotencyKey: string,
+  ): Promise<ResolveIssueResponse>;
   submitDecision(
     submissionId: string,
     payload: AdminDecisionPayload,
-    actorEmail: string,
-  ): Promise<ReviewSubmission>;
+    options: { idempotencyKey: string; actorEmail?: string },
+  ): Promise<DecisionExecutionResult>;
 }
 
-export const MISSING_ADMIN_ENDPOINTS = [
-  'GET /api/admin/review',
-  'GET /api/admin/submissions/{id}',
-  'PATCH /api/admin/submissions/{id}/decision',
-  'PATCH /api/admin/road-issues/{id}',
-] as const;
+export interface HttpAdminApiClientOptions {
+  accessToken: string;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
 
-function buildInitialMockSubmissions(): ReviewSubmission[] {
+export function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `adm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export function createHttpAdminApiClient(options: HttpAdminApiClientOptions): AdminApiClient {
+  const token = options.accessToken.trim();
+  const apiBaseUrl = options.apiBaseUrl ?? getApiBaseUrl();
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  function ensureToken(): string {
+    if (!token) {
+      throw new AdminApiError(
+        'Oturumunuzun süresi doldu veya kimlik doğrulaması geçersiz. Lütfen yeniden yönetici girişi yapın.',
+        { status: 401, kind: 'unauthorized', errorCode: 'missing_token' },
+      );
+    }
+    return token;
+  }
+
+  async function requestJson<T>(
+    path: string,
+    init: {
+      method: 'GET' | 'POST' | 'PATCH';
+      body?: unknown;
+      idempotencyKey?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${ensureToken()}`,
+      Accept: 'application/json',
+    };
+
+    if (init.idempotencyKey) {
+      headers['Idempotency-Key'] = init.idempotencyKey;
+    }
+
+    let serializedBody: string | undefined;
+    if (init.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      serializedBody = JSON.stringify(init.body);
+    }
+
+    let response: Response;
+    try {
+      response = await fetchImpl(buildApiUrl(path, apiBaseUrl), {
+        method: init.method,
+        headers,
+        body: serializedBody,
+        signal: init.signal,
+      });
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      throw createNetworkError();
+    }
+
+    if (!response.ok) {
+      throw await parseApiErrorResponse(response);
+    }
+
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new AdminApiError('Sunucudan geçerli JSON yanıtı alınamadı.', {
+        status: response.status,
+        kind: 'server',
+        errorCode: 'invalid_json_response',
+      });
+    }
+  }
+
+  const client: AdminApiClient = {
+    isMock: false,
+
+    async listReviewSubmissions(query: ReviewListQuery, signal?: AbortSignal) {
+      const params = new URLSearchParams({
+        filter: query.filter,
+        page: String(query.page),
+        pageSize: String(query.pageSize),
+      });
+      const trimmedSearch = query.search.trim();
+      if (trimmedSearch) {
+        params.set('search', trimmedSearch);
+      }
+
+      return requestJson<ReviewListPage>(`/api/admin/review?${params.toString()}`, {
+        method: 'GET',
+        signal,
+      });
+    },
+
+    async getSubmissionDetail(id: string, signal?: AbortSignal) {
+      return requestJson<ReviewSubmissionDetail>(
+        `/api/admin/submissions/${encodeURIComponent(id)}`,
+        {
+          method: 'GET',
+          signal,
+        },
+      );
+    },
+
+    async fetchMediaUrl(url: string, signal?: AbortSignal) {
+      let response: Response;
+      try {
+        response = await fetchImpl(buildApiUrl(url, apiBaseUrl), {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${ensureToken()}`,
+          },
+          signal,
+        });
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
+        }
+        throw createNetworkError('görsel');
+      }
+
+      if (!response.ok) {
+        throw await parseApiErrorResponse(response);
+      }
+
+      const blob = await response.blob();
+      return URL.createObjectURL(blob);
+    },
+
+    async approveSubmission(
+      submissionId: string,
+      body: { reason: string; mediaVersion: number },
+      idempotencyKey: string,
+    ) {
+      return requestJson<ApproveResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/approve`,
+        {
+          method: 'POST',
+          idempotencyKey,
+          body: { reason: body.reason, mediaVersion: body.mediaVersion },
+        },
+      );
+    },
+
+    async rejectSubmission(submissionId: string, reason: string, idempotencyKey: string) {
+      return requestJson<ReviewDecisionResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/decision`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: { type: 'reject', reason },
+        },
+      );
+    },
+
+    async requestRephoto(submissionId: string, reason: string, idempotencyKey: string) {
+      return requestJson<ReviewDecisionResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/decision`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: { type: 'request_rephoto', reason },
+        },
+      );
+    },
+
+    async linkSubmission(
+      submissionId: string,
+      body: { reason: string; targetRoadIssueId: string; candidateListVersion: number },
+      idempotencyKey: string,
+    ) {
+      return requestJson<ReviewDecisionResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/decision`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: {
+            type: 'link_issue',
+            reason: body.reason,
+            targetRoadIssueId: body.targetRoadIssueId,
+            candidateListVersion: body.candidateListVersion,
+          },
+        },
+      );
+    },
+
+    async unlinkSubmission(submissionId: string, reason: string, idempotencyKey: string) {
+      return requestJson<ReviewDecisionResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/decision`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: { type: 'unlink_issue', reason },
+        },
+      );
+    },
+
+    async adjustSubmissionLocation(
+      submissionId: string,
+      body: { reason: string; latitude: number; longitude: number },
+      idempotencyKey: string,
+    ) {
+      return requestJson<ReviewDecisionResponse>(
+        `/api/admin/submissions/${encodeURIComponent(submissionId)}/decision`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: {
+            type: 'adjust_location',
+            reason: body.reason,
+            latitude: body.latitude,
+            longitude: body.longitude,
+          },
+        },
+      );
+    },
+
+    async resolveRoadIssue(roadIssueId: string, reason: string, idempotencyKey: string) {
+      return requestJson<ResolveIssueResponse>(
+        `/api/admin/road-issues/${encodeURIComponent(roadIssueId)}`,
+        {
+          method: 'PATCH',
+          idempotencyKey,
+          body: { reason },
+        },
+      );
+    },
+
+    async submitDecision(submissionId, payload, opts): Promise<DecisionExecutionResult> {
+      const key = opts.idempotencyKey;
+      switch (payload.type) {
+        case 'approve': {
+          const result = await client.approveSubmission(
+            submissionId,
+            { reason: payload.reason, mediaVersion: payload.mediaVersion },
+            key,
+          );
+          return {
+            action: 'approve',
+            roadIssueId: result.roadIssueId,
+            reportId: result.reportId,
+            replayed: result.replayed,
+          };
+        }
+        case 'reject':
+          await client.rejectSubmission(submissionId, payload.reason, key);
+          return { action: 'reject' };
+        case 'request_rephoto':
+          await client.requestRephoto(submissionId, payload.reason, key);
+          return { action: 'request_rephoto' };
+        case 'link_issue':
+          await client.linkSubmission(
+            submissionId,
+            {
+              reason: payload.reason,
+              targetRoadIssueId: payload.targetRoadIssueId,
+              candidateListVersion: payload.candidateListVersion,
+            },
+            key,
+          );
+          return { action: 'link_issue' };
+        case 'unlink_issue':
+          await client.unlinkSubmission(submissionId, payload.reason, key);
+          return { action: 'unlink_issue' };
+        case 'adjust_location':
+          await client.adjustSubmissionLocation(
+            submissionId,
+            {
+              reason: payload.reason,
+              latitude: payload.latitude,
+              longitude: payload.longitude,
+            },
+            key,
+          );
+          return { action: 'adjust_location' };
+        case 'resolve_issue': {
+          const result = await client.resolveRoadIssue(payload.roadIssueId, payload.reason, key);
+          return { action: 'resolve_issue', roadIssueId: result.roadIssueId };
+        }
+      }
+    },
+  };
+
+  return client;
+}
+
+function buildInitialMockSubmissions(): ReviewSubmissionDetail[] {
   return [
     {
-      id: 'sub-041',
-      code: 'SUB-2026-041',
-      ownerLabel: 'kullanici-018',
+      id: '10000000-0000-0000-0000-000000000041',
+      ownerUserId: '20000000-0000-0000-0000-000000000018',
+      ownerEmail: 'kullanici-018@preview.local',
       createdAt: '2026-12-22T09:15:00Z',
       updatedAt: '2026-12-22T09:16:30Z',
-      description: 'Sağ şeritte derin asfalt çukuru, yağmurda su doluyor.',
-      reviewReason: 'ADR-009 yayın öncesi yönetici onayı (çoklu tespit: 2 kutu)',
       processingStatus: 'Succeeded',
       publicationStatus: 'Review',
       matchStatus: 'NoCandidate',
@@ -41,17 +371,16 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
       activeMediaVersion: 1,
       rephotoRequested: false,
       linkedRoadIssueId: null,
-      linkedRoadIssueCode: null,
+      candidateListVersion: 0,
       mediaVersions: [
         {
           version: 1,
-          mediaAssetId: 'med-041-v1',
+          mediaAssetId: '30000000-0000-0000-0000-000000000041',
           uploadedAt: '2026-12-22T09:15:00Z',
-          captureSource: 'camera',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #041 · v1',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #041 · v1',
             roadTone: '#94A3B8',
             potholes: [
               { cx: 315, cy: 215, rx: 64, ry: 38 },
@@ -59,66 +388,64 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
             ],
             includePrivacyHint: true,
           }),
-          cropDataUrl: createSyntheticCropPreview('Esas Kırpım #041 (EXIF yok)'),
-          detections: [
+          cropUrl: createSyntheticCropPreview('Esas Kırpım #041 (EXIF yok)'),
+          analyses: [
             {
-              id: 'det-041-1',
-              label: 'D40 / Çukur',
-              confidence: 0.89,
-              x: 0.38,
-              y: 0.42,
-              width: 0.22,
-              height: 0.23,
-              isPrimary: true,
-            },
-            {
-              id: 'det-041-2',
-              label: 'D40 / Çukur',
-              confidence: 0.93,
-              x: 0.11,
-              y: 0.71,
-              width: 0.15,
-              height: 0.14,
-              isPrimary: false,
+              id: '40000000-0000-0000-0000-000000000041',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [
+                {
+                  id: 'det-041-1',
+                  detectionIndex: 0,
+                  confidence: 0.89,
+                  x: 243,
+                  y: 168,
+                  width: 141,
+                  height: 92,
+                  isPrimary: true,
+                },
+                {
+                  id: 'det-041-2',
+                  detectionIndex: 1,
+                  confidence: 0.93,
+                  x: 70,
+                  y: 284,
+                  width: 96,
+                  height: 56,
+                  isPrimary: false,
+                },
+              ],
             },
           ],
-          analysisNote:
-            'K01 / ADR-007: Merkeze en yakın kutu (det-041-1) esas tespit seçildi. Kenardaki yüksek güvenli kutu ayrı kayıt açmaz.',
-          exifStripped: true,
         },
       ],
       location: {
-        gpsLatitude: 41.04282,
-        gpsLongitude: 29.00741,
+        latitude: 41.04285,
+        longitude: 29.00744,
+        source: 'gps',
         accuracyMeters: 6.4,
         measuredAt: '2026-12-22T09:14:52Z',
-        pinLatitude: 41.04285,
-        pinLongitude: 29.00744,
-        addressLabel: 'Beşiktaş · Barbaros Blv. çıkışı',
-        source: 'gps',
       },
       candidates: [],
       auditLog: [
         {
           id: 'aud-041-1',
           timestamp: '2026-12-22T09:16:30Z',
-          actorEmail: 'system@sawflaw.local',
-          action: 'Analiz tamamlandı · İncelemeye alındı',
-          beforeSummary: 'Processing / Pending',
-          afterSummary: 'Succeeded / Review (NoCandidate)',
+          actorEmail: null,
+          action: 'analysis_completed',
           reason: 'Yakın aktif aday yok; ADR-009 gereği yayın öncesi yönetici onayı bekleniyor.',
-          isMock: true,
+          before: { processingStatus: 'Processing', publicationStatus: 'Pending' },
+          after: { processingStatus: 'Succeeded', publicationStatus: 'Review' },
         },
       ],
     },
     {
-      id: 'sub-042',
-      code: 'SUB-2026-042',
-      ownerLabel: 'kullanici-034',
+      id: '10000000-0000-0000-0000-000000000042',
+      ownerUserId: '20000000-0000-0000-0000-000000000034',
+      ownerEmail: 'kullanici-034@preview.local',
       createdAt: '2026-12-22T10:02:00Z',
       updatedAt: '2026-12-22T10:04:10Z',
-      description: 'Kavşak girişinde önceki bildirime yakın yeni çökme.',
-      reviewReason: 'Çelişkili eşleşme: kullanıcı farklı dedi ancak 2 yakın aktif aday var',
       processingStatus: 'Succeeded',
       publicationStatus: 'Review',
       matchStatus: 'ManualReview',
@@ -126,92 +453,86 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
       activeMediaVersion: 1,
       rephotoRequested: false,
       linkedRoadIssueId: null,
-      linkedRoadIssueCode: null,
+      candidateListVersion: 2,
       mediaVersions: [
         {
           version: 1,
-          mediaAssetId: 'med-042-v1',
+          mediaAssetId: '30000000-0000-0000-0000-000000000042',
           uploadedAt: '2026-12-22T10:02:00Z',
-          captureSource: 'camera',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #042 · v1',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #042 · v1',
             roadTone: '#A1ADB8',
             potholes: [{ cx: 330, cy: 205, rx: 56, ry: 34 }],
           }),
-          cropDataUrl: createSyntheticCropPreview('Esas Kırpım #042 (EXIF yok)'),
-          detections: [
+          cropUrl: createSyntheticCropPreview('Esas Kırpım #042 (EXIF yok)'),
+          analyses: [
             {
-              id: 'det-042-1',
-              label: 'D40 / Çukur',
-              confidence: 0.84,
-              x: 0.42,
-              y: 0.41,
-              width: 0.2,
-              height: 0.2,
-              isPrimary: true,
+              id: '40000000-0000-0000-0000-000000000042',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [
+                {
+                  id: 'det-042-1',
+                  detectionIndex: 0,
+                  confidence: 0.84,
+                  x: 269,
+                  y: 164,
+                  width: 128,
+                  height: 80,
+                  isPrimary: true,
+                },
+              ],
             },
           ],
-          analysisNote: 'Tek geçerli çukur tespiti. 18 m içinde 2 aktif RoadIssue adayı bulundu.',
-          exifStripped: true,
         },
       ],
       location: {
-        gpsLatitude: 41.00851,
-        gpsLongitude: 28.97842,
+        latitude: 41.00863,
+        longitude: 28.97855,
+        source: 'pin',
         accuracyMeters: 9.2,
         measuredAt: '2026-12-22T10:01:45Z',
-        pinLatitude: 41.00863,
-        pinLongitude: 28.97855,
-        addressLabel: 'Fatih · Divanyolu Cad. yanı',
-        source: 'pin',
       },
       candidates: [
         {
-          roadIssueId: 'iss-108',
-          code: 'ISS-108',
-          title: 'Divanyolu kavşağı sağ şerit çukuru',
-          distanceMeters: 7.5,
-          visualScore: 0.78,
-          confirmingUsers: 4,
+          roadIssueId: '50000000-0000-0000-0000-000000000108',
+          version: 1,
+          status: 'Investigating',
           latitude: 41.00858,
           longitude: 28.97849,
-          caseStatus: 'Investigating',
+          distanceMeters: 7.5,
+          visualScore: 0.78,
         },
         {
-          roadIssueId: 'iss-114',
-          code: 'ISS-114',
-          title: 'Tramvay geçişi kenarı bozulma',
-          distanceMeters: 16.2,
-          visualScore: 0.41,
-          confirmingUsers: 2,
+          roadIssueId: '50000000-0000-0000-0000-000000000114',
+          version: 1,
+          status: 'New',
           latitude: 41.00871,
           longitude: 28.97864,
-          caseStatus: 'New',
+          distanceMeters: 16.2,
+          visualScore: 0.41,
         },
       ],
       auditLog: [
         {
           id: 'aud-042-1',
           timestamp: '2026-12-22T10:04:10Z',
-          actorEmail: 'system@sawflaw.local',
-          action: 'Manuel incelemeye yönlendirildi',
-          beforeSummary: 'AwaitingUser',
-          afterSummary: 'ManualReview / Review',
-          reason: 'Kullanıcı "Hiçbiri" seçti; yüksek görsel benzerlik (0.78) nedeniyle denetimli karar gerekli.',
-          isMock: true,
+          actorEmail: null,
+          action: 'match_manual_review',
+          reason: 'Yakın aktif adaylar mevcut; denetimli yönetici kararı bekleniyor.',
+          before: { matchStatus: 'AwaitingUser' },
+          after: { matchStatus: 'ManualReview', publicationStatus: 'Review' },
         },
       ],
     },
     {
-      id: 'sub-043',
-      code: 'SUB-2026-043',
-      ownerLabel: 'kullanici-011',
+      id: '10000000-0000-0000-0000-000000000043',
+      ownerUserId: '20000000-0000-0000-0000-000000000011',
+      ownerEmail: 'kullanici-011@preview.local',
       createdAt: '2026-12-21T16:40:00Z',
       updatedAt: '2026-12-22T08:30:00Z',
-      description: 'Yeniden fotoğraf yüklendi: gece bulanık çıkan çukurun gündüz çekimi.',
-      reviewReason: 'Yeniden fotoğraf (v2) analizi tamamlandı; eski v1 korunuyor',
       processingStatus: 'Succeeded',
       publicationStatus: 'Review',
       matchStatus: 'NoCandidate',
@@ -219,167 +540,167 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
       activeMediaVersion: 2,
       rephotoRequested: false,
       linkedRoadIssueId: null,
-      linkedRoadIssueCode: null,
+      candidateListVersion: 0,
       mediaVersions: [
         {
           version: 1,
-          mediaAssetId: 'med-043-v1',
+          mediaAssetId: '30000000-0000-0000-0000-000000000431',
           uploadedAt: '2026-12-21T16:40:00Z',
-          captureSource: 'gallery',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #043 · v1 (Bulanık)',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #043 · v1 (Bulanık)',
             roadTone: '#64748B',
             potholes: [{ cx: 310, cy: 210, rx: 45, ry: 25 }],
             blurry: true,
           }),
-          cropDataUrl: createSyntheticCropPreview('v1 Kırpım (Düşük kalite)', true),
-          detections: [
+          cropUrl: createSyntheticCropPreview('v1 Kırpım (Düşük kalite)', true),
+          analyses: [
             {
-              id: 'det-043-v1',
-              label: 'D40 / Çukur',
-              confidence: 0.34,
-              x: 0.41,
-              y: 0.46,
-              width: 0.16,
-              height: 0.14,
-              isPrimary: true,
+              id: '40000000-0000-0000-0000-000000000431',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [
+                {
+                  id: 'det-043-v1',
+                  detectionIndex: 0,
+                  confidence: 0.34,
+                  x: 262,
+                  y: 184,
+                  width: 102,
+                  height: 56,
+                  isPrimary: true,
+                },
+              ],
             },
           ],
-          analysisNote: 'v1 düşük güven (0.34). K08 gereği eski medya korunur.',
-          exifStripped: true,
         },
         {
           version: 2,
-          mediaAssetId: 'med-043-v2',
+          mediaAssetId: '30000000-0000-0000-0000-000000000432',
           uploadedAt: '2026-12-22T08:28:00Z',
-          captureSource: 'camera',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #043 · v2 (Güncel)',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #043 · v2 (Güncel)',
             roadTone: '#94A3B8',
             potholes: [{ cx: 320, cy: 200, rx: 60, ry: 36 }],
           }),
-          cropDataUrl: createSyntheticCropPreview('v2 Esas Kırpım (EXIF yok)'),
-          detections: [
+          cropUrl: createSyntheticCropPreview('v2 Esas Kırpım (EXIF yok)'),
+          analyses: [
             {
-              id: 'det-043-v2',
-              label: 'D40 / Çukur',
-              confidence: 0.91,
-              x: 0.4,
-              y: 0.4,
-              width: 0.21,
-              height: 0.2,
-              isPrimary: true,
+              id: '40000000-0000-0000-0000-000000000432',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [
+                {
+                  id: 'det-043-v2',
+                  detectionIndex: 0,
+                  confidence: 0.91,
+                  x: 256,
+                  y: 160,
+                  width: 134,
+                  height: 80,
+                  isPrimary: true,
+                },
+              ],
             },
           ],
-          analysisNote: 'v2 esas analiz sürümü (0.91). Eski iş yeni sürümü ezmez (AC-11).',
-          exifStripped: true,
         },
       ],
       location: {
-        gpsLatitude: 40.99012,
-        gpsLongitude: 29.02891,
+        latitude: 40.99012,
+        longitude: 29.02891,
+        source: 'gps',
         accuracyMeters: 5.1,
         measuredAt: '2026-12-22T08:27:49Z',
-        pinLatitude: 40.99012,
-        pinLongitude: 29.02891,
-        addressLabel: 'Kadıköy · Söğütlüçeşme Cad.',
-        source: 'gps',
       },
       candidates: [],
       auditLog: [
         {
+          id: 'aud-043-2',
+          timestamp: '2026-12-22T08:30:00Z',
+          actorEmail: null,
+          action: 'media_version_analyzed',
+          reason: 'Aynı Submission altında v2 analiz edildi; v1 arşivde korundu.',
+          before: { activeMediaVersion: 1 },
+          after: { activeMediaVersion: 2, publicationStatus: 'Review' },
+        },
+        {
           id: 'aud-043-1',
           timestamp: '2026-12-21T17:10:00Z',
           actorEmail: 'admin@sawflaw.local',
-          action: 'Yeniden fotoğraf istendi',
-          beforeSummary: 'v1 · Review',
-          afterSummary: 'v1 · Yeniden fotoğraf gerekli',
+          action: 'request_rephoto',
           reason: 'Gece çekimi bulanık, çukur sınırları seçilemiyor.',
-          isMock: true,
-        },
-        {
-          id: 'aud-043-2',
-          timestamp: '2026-12-22T08:30:00Z',
-          actorEmail: 'system@sawflaw.local',
-          action: 'Yeni medya (v2) analiz edildi',
-          beforeSummary: 'v1 aktif',
-          afterSummary: 'v2 aktif · Review',
-          reason: 'Aynı Submission altında v2 kaydedildi; v1 arşivde korundu.',
-          isMock: true,
+          before: { rephotoRequested: false },
+          after: { rephotoRequested: true },
         },
       ],
     },
     {
-      id: 'sub-044',
-      code: 'SUB-2026-044',
-      ownerLabel: 'kullanici-052',
+      id: '10000000-0000-0000-0000-000000000044',
+      ownerUserId: '20000000-0000-0000-0000-000000000052',
+      ownerEmail: 'kullanici-052@preview.local',
       createdAt: '2026-12-20T14:20:00Z',
       updatedAt: '2026-12-21T11:05:00Z',
-      description: 'Otobüs durağı önündeki büyük asfalt çukuru.',
-      reviewReason: 'Yayımlanmış ve ISS-108 kaydına bağlı aktif bildirim',
       processingStatus: 'Succeeded',
       publicationStatus: 'Published',
       matchStatus: 'LinkedExisting',
       caseStatus: 'Investigating',
       activeMediaVersion: 1,
       rephotoRequested: false,
-      linkedRoadIssueId: 'iss-108',
-      linkedRoadIssueCode: 'ISS-108',
+      linkedRoadIssueId: '50000000-0000-0000-0000-000000000108',
+      candidateListVersion: 1,
       mediaVersions: [
         {
           version: 1,
-          mediaAssetId: 'med-044-v1',
+          mediaAssetId: '30000000-0000-0000-0000-000000000044',
           uploadedAt: '2026-12-20T14:20:00Z',
-          captureSource: 'camera',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #044 · v1',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #044 · v1',
             roadTone: '#94A3B8',
             potholes: [{ cx: 300, cy: 205, rx: 70, ry: 42 }],
           }),
-          cropDataUrl: createSyntheticCropPreview('Yayımlı Kırpım #044'),
-          detections: [
+          cropUrl: createSyntheticCropPreview('Yayımlı Kırpım #044'),
+          analyses: [
             {
-              id: 'det-044-1',
-              label: 'D40 / Çukur',
-              confidence: 0.94,
-              x: 0.35,
-              y: 0.4,
-              width: 0.24,
-              height: 0.24,
-              isPrimary: true,
+              id: '40000000-0000-0000-0000-000000000044',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [
+                {
+                  id: 'det-044-1',
+                  detectionIndex: 0,
+                  confidence: 0.94,
+                  x: 224,
+                  y: 160,
+                  width: 154,
+                  height: 96,
+                  isPrimary: true,
+                },
+              ],
             },
           ],
-          analysisNote: 'Onaylı kırpım yayında; ISS-108 kaydına bağlı.',
-          exifStripped: true,
         },
       ],
       location: {
-        gpsLatitude: 41.00858,
-        gpsLongitude: 28.97849,
+        latitude: 41.00858,
+        longitude: 28.97849,
+        source: 'gps',
         accuracyMeters: 4.8,
         measuredAt: '2026-12-20T14:19:50Z',
-        pinLatitude: 41.00858,
-        pinLongitude: 28.97849,
-        addressLabel: 'Fatih · Divanyolu Cad. durak önü',
-        source: 'gps',
       },
       candidates: [
         {
-          roadIssueId: 'iss-108',
-          code: 'ISS-108',
-          title: 'Divanyolu kavşağı sağ şerit çukuru',
-          distanceMeters: 2.1,
-          visualScore: 0.91,
-          confirmingUsers: 4,
+          roadIssueId: '50000000-0000-0000-0000-000000000108',
+          version: 1,
+          status: 'Investigating',
           latitude: 41.00858,
           longitude: 28.97849,
-          caseStatus: 'Investigating',
+          distanceMeters: 2.1,
+          visualScore: 0.91,
         },
       ],
       auditLog: [
@@ -387,22 +708,19 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
           id: 'aud-044-1',
           timestamp: '2026-12-21T11:05:00Z',
           actorEmail: 'admin@sawflaw.local',
-          action: 'Onaylandı ve ISS-108 kaydına bağlandı',
-          beforeSummary: 'Review / CandidateFound',
-          afterSummary: 'Published / LinkedExisting',
+          action: 'approve-linked-crop',
           reason: 'Yüz/plaka yok; aynı çukura ait gözlem doğrulandı.',
-          isMock: true,
+          before: { publicationStatus: 'Review' },
+          after: { publicationStatus: 'Published' },
         },
       ],
     },
     {
-      id: 'sub-045',
-      code: 'SUB-2026-045',
-      ownerLabel: 'kullanici-067',
+      id: '10000000-0000-0000-0000-000000000045',
+      ownerUserId: '20000000-0000-0000-0000-000000000067',
+      ownerEmail: 'kullanici-067@preview.local',
       createdAt: '2026-12-22T11:10:00Z',
       updatedAt: '2026-12-22T11:11:12Z',
-      description: 'Kaldırım kenarı gölgeli alan; model çukur tespit edemedi.',
-      reviewReason: 'Tespit yok (AC-09: otomatik ret yok, yönetici incelemesi)',
       processingStatus: 'Succeeded',
       publicationStatus: 'Review',
       matchStatus: 'NotChecked',
@@ -410,54 +728,55 @@ function buildInitialMockSubmissions(): ReviewSubmission[] {
       activeMediaVersion: 1,
       rephotoRequested: false,
       linkedRoadIssueId: null,
-      linkedRoadIssueCode: null,
+      candidateListVersion: 0,
       mediaVersions: [
         {
           version: 1,
-          mediaAssetId: 'med-045-v1',
+          mediaAssetId: '30000000-0000-0000-0000-000000000045',
           uploadedAt: '2026-12-22T11:10:00Z',
-          captureSource: 'gallery',
-          imageWidth: 640,
-          imageHeight: 400,
-          imageDataUrl: createSyntheticRoadScene({
-            label: 'Sentetik Sahne #045 · Tespit Yok',
+          width: 640,
+          height: 400,
+          imageUrl: createSyntheticRoadScene({
+            label: 'Önizleme Sahnesi #045 · Tespit Yok',
             roadTone: '#7C8A99',
             potholes: [],
           }),
-          cropDataUrl: createSyntheticCropPreview('Kırpım üretilmedi', false),
-          detections: [],
-          analysisNote: 'Model geçerli D40 tespiti döndürmedi. Otomatik kesin ret uygulanmaz.',
-          exifStripped: true,
+          cropUrl: null,
+          analyses: [
+            {
+              id: '40000000-0000-0000-0000-000000000045',
+              status: 'Succeeded',
+              modelVersion: 'preview-mock-v1',
+              detections: [],
+            },
+          ],
         },
       ],
       location: {
-        gpsLatitude: 41.06041,
-        gpsLongitude: 28.98712,
+        latitude: 41.06095,
+        longitude: 28.98774,
+        source: 'pin',
         accuracyMeters: 28.0,
         measuredAt: '2026-12-22T11:09:30Z',
-        pinLatitude: 41.06095,
-        pinLongitude: 28.98774,
-        addressLabel: 'Şişli · Halaskargazi Cad. (elle pin)',
-        source: 'gallery_pin',
       },
       candidates: [],
       auditLog: [
         {
           id: 'aud-045-1',
           timestamp: '2026-12-22T11:11:12Z',
-          actorEmail: 'system@sawflaw.local',
-          action: 'Tespit yok · İncelemeye alındı',
-          beforeSummary: 'Processing / Pending',
-          afterSummary: 'Succeeded / Review (NotChecked)',
+          actorEmail: null,
+          action: 'no_detection_review',
           reason: 'AC-09 gereği tespit yok durumu otomatik reddedilmedi.',
-          isMock: true,
+          before: { processingStatus: 'Processing' },
+          after: { processingStatus: 'Succeeded', publicationStatus: 'Review' },
         },
       ],
     },
   ];
 }
 
-function matchesFilter(item: ReviewSubmission, filter: ReviewFilterKey): boolean {
+function matchesFilter(item: ReviewSubmissionDetail, filter: ReviewFilterKey): boolean {
+  const caseStatus = item.caseStatus ?? 'New';
   switch (filter) {
     case 'all':
       return true;
@@ -468,172 +787,386 @@ function matchesFilter(item: ReviewSubmission, filter: ReviewFilterKey): boolean
     case 'rephoto':
       return item.rephotoRequested;
     case 'published':
-      return item.publicationStatus === 'Published' && item.caseStatus !== 'Resolved';
+      return item.publicationStatus === 'Published' && (caseStatus === 'New' || caseStatus === 'Investigating');
     case 'rejected':
       return item.publicationStatus === 'Rejected';
     case 'resolved':
-      return item.caseStatus === 'Resolved';
+      return caseStatus === 'Resolved';
   }
 }
 
+function toListItem(item: ReviewSubmissionDetail): ReviewListItem {
+  return {
+    id: item.id,
+    processingStatus: item.processingStatus,
+    publicationStatus: item.publicationStatus,
+    matchStatus: item.matchStatus,
+    activeMediaVersion: item.activeMediaVersion,
+    rephotoRequested: item.rephotoRequested,
+    linkedRoadIssueId: item.linkedRoadIssueId,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    latitude: item.location.latitude,
+    longitude: item.location.longitude,
+    caseStatus: item.caseStatus ?? 'New',
+    ownerEmail: item.ownerEmail,
+  };
+}
+
+/**
+ * Local preview / unit-test mock client.
+ * Never used for authenticated real API sessions.
+ */
 export function createMockAdminApiClient(
-  initialSubmissions: ReviewSubmission[] = buildInitialMockSubmissions(),
+  initialSubmissions: ReviewSubmissionDetail[] = buildInitialMockSubmissions(),
 ): AdminApiClient {
   let submissions = structuredClone(initialSubmissions);
 
-  return {
-    isMock: true,
-    mockEndpoints: MISSING_ADMIN_ENDPOINTS,
+  function findIndexOrThrow(id: string): number {
+    const idx = submissions.findIndex((item) => item.id === id);
+    if (idx === -1) {
+      throw new AdminApiError('İstenen başvuru bulunamadı.', {
+        status: 404,
+        kind: 'not_found',
+        errorCode: 'not_found',
+      });
+    }
+    return idx;
+  }
 
-    async listReviewSubmissions(filter: ReviewFilterKey = 'all', query = '') {
-      const normalizedQuery = query.trim().toLowerCase();
-      return submissions
-        .filter((item) => matchesFilter(item, filter))
+  function requireReason(reason: string): string {
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      throw new AdminApiError('Karar gerekçesi zorunludur.', {
+        status: 400,
+        kind: 'bad_request',
+        errorCode: 'reason_required',
+      });
+    }
+    return trimmed;
+  }
+
+  const client: AdminApiClient = {
+    isMock: true,
+
+    async listReviewSubmissions(query: ReviewListQuery) {
+      const normalizedSearch = query.search.trim().toLowerCase();
+      const filtered = submissions
+        .filter((item) => matchesFilter(item, query.filter))
         .filter((item) => {
-          if (!normalizedQuery) return true;
+          if (!normalizedSearch) return true;
           return (
-            item.code.toLowerCase().includes(normalizedQuery) ||
-            item.description.toLowerCase().includes(normalizedQuery) ||
-            item.location.addressLabel.toLowerCase().includes(normalizedQuery) ||
-            item.ownerLabel.toLowerCase().includes(normalizedQuery) ||
-            (item.linkedRoadIssueCode?.toLowerCase().includes(normalizedQuery) ?? false)
+            item.id.toLowerCase().includes(normalizedSearch) ||
+            item.ownerEmail.toLowerCase().includes(normalizedSearch)
           );
         })
-        .map((item) => structuredClone(item));
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      const start = (query.page - 1) * query.pageSize;
+      const items = filtered.slice(start, start + query.pageSize).map(toListItem);
+
+      return {
+        total: filtered.length,
+        page: query.page,
+        pageSize: query.pageSize,
+        items,
+      };
     },
 
     async getSubmissionDetail(id: string) {
-      const found = submissions.find((item) => item.id === id);
-      return found ? structuredClone(found) : null;
+      const idx = findIndexOrThrow(id);
+      return structuredClone(submissions[idx]);
     },
 
-    async submitDecision(
-      submissionId: string,
-      payload: AdminDecisionPayload,
-      actorEmail: string,
-    ) {
-      const trimmedReason = payload.reason.trim();
-      if (!trimmedReason) {
-        throw new Error('Karar gerekçesi zorunludur.');
+    async fetchMediaUrl(url: string) {
+      return url;
+    },
+
+    async approveSubmission(submissionId, { reason }) {
+      const trimmedReason = requireReason(reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      const activeMedia = current.mediaVersions.find(
+        (m) => m.version === current.activeMediaVersion,
+      );
+      const latestRun =
+        [...(activeMedia?.analyses ?? [])]
+          .reverse()
+          .find((a) => a.status === 'Succeeded') ?? activeMedia?.analyses.at(-1);
+      const hasPrimary = latestRun?.detections.some((d) => d.isPrimary) ?? false;
+
+      if (!hasPrimary) {
+        throw new AdminApiError(
+          'Onay verilemez: etkin medya sürümünde esas çukur tespiti bulunmuyor.',
+          { status: 422, kind: 'unprocessable', errorCode: 'missing_primary_detection' },
+        );
+      }
+      if (!activeMedia?.cropUrl) {
+        throw new AdminApiError(
+          'Onay verilemez: etkin medya sürümünde onaylanabilir kırpım görseli bulunmuyor.',
+          { status: 422, kind: 'unprocessable', errorCode: 'missing_crop_asset' },
+        );
       }
 
-      const index = submissions.findIndex((item) => item.id === submissionId);
-      if (index === -1) {
-        throw new Error('Başvuru bulunamadı.');
-      }
-
-      const current = structuredClone(submissions[index]);
       const now = new Date().toISOString();
-      const beforeSummary = `${current.publicationStatus} / ${current.matchStatus} / ${current.caseStatus}`;
-      let actionLabel = '';
-
-      switch (payload.type) {
-        case 'approve': {
-          const activeMedia = current.mediaVersions.find(
-            (media) => media.version === current.activeMediaVersion,
-          );
-          if (!activeMedia?.detections.length) {
-            throw new Error('Onay verilemez: etkin medya sürümünde tespit bulunamadı.');
-          }
-          if (!activeMedia.cropDataUrl.trim()) {
-            throw new Error('Onay verilemez: etkin medya sürümünde esas kırpım bulunamadı.');
-          }
-          if (!payload.privacyVerified) {
-            throw new Error(
-              'Onay öncesi kırpımda yüz ve plaka bulunmadığı doğrulanmalıdır (ADR-009).',
-            );
-          }
-          current.publicationStatus = 'Published';
-          current.rephotoRequested = false;
-          if (!current.linkedRoadIssueId) {
-            current.linkedRoadIssueId = `iss-new-${current.code.slice(-3)}`;
-            current.linkedRoadIssueCode = `ISS-${current.code.slice(-3)}`;
-          }
-          if (current.caseStatus === 'New') {
-            current.caseStatus = 'Investigating';
-          }
-          actionLabel = 'Onaylandı ve yayımlandı (yüz/plaka kontrol edildi)';
-          break;
-        }
-
-        case 'reject':
-          current.publicationStatus = 'Rejected';
-          current.rephotoRequested = false;
-          actionLabel = 'Reddedildi';
-          break;
-
-        case 'request_rephoto':
-          current.publicationStatus = 'Review';
-          current.rephotoRequested = true;
-          actionLabel = 'Yeniden fotoğraf istendi (eski medya korunur)';
-          break;
-
-        case 'link_issue': {
-          const targetId = payload.targetRoadIssueId.trim();
-          if (!targetId) {
-            throw new Error('Bağlanacak hedef RoadIssue kimliği seçilmelidir.');
-          }
-          const matchedCandidate = current.candidates.find(
-            (c) => c.roadIssueId === targetId || c.code === targetId,
-          );
-          current.linkedRoadIssueId = matchedCandidate?.roadIssueId ?? targetId;
-          current.linkedRoadIssueCode = matchedCandidate?.code ?? targetId.toUpperCase();
-          current.matchStatus = 'LinkedExisting';
-          actionLabel = `Mevcut kayda bağlandı (${current.linkedRoadIssueCode})`;
-          break;
-        }
-
-        case 'unlink_issue':
-          actionLabel = current.linkedRoadIssueCode
-            ? `Kayıttan ayrıldı (${current.linkedRoadIssueCode})`
-            : 'Bağlantı ayrıldı';
-          current.linkedRoadIssueId = null;
-          current.linkedRoadIssueCode = null;
-          current.matchStatus = 'ConfirmedDifferent';
-          break;
-
-        case 'adjust_location': {
-          if (
-            !Number.isFinite(payload.latitude) ||
-            payload.latitude < -90 ||
-            payload.latitude > 90 ||
-            !Number.isFinite(payload.longitude) ||
-            payload.longitude < -180 ||
-            payload.longitude > 180
-          ) {
-            throw new Error('Enlem (-90..90) ve boylam (-180..180) geçerli sayı olmalıdır.');
-          }
-          current.location.pinLatitude = payload.latitude;
-          current.location.pinLongitude = payload.longitude;
-          current.location.source = 'pin';
-          actionLabel = `Konum düzeltildi (${payload.latitude.toFixed(5)}, ${payload.longitude.toFixed(5)})`;
-          break;
-        }
-
-        case 'resolve_issue':
-          current.caseStatus = 'Resolved';
-          actionLabel = 'Çözüldü olarak işaretlendi';
-          break;
+      const before = {
+        publicationStatus: current.publicationStatus,
+        matchStatus: current.matchStatus,
+      };
+      current.publicationStatus = 'Published';
+      current.rephotoRequested = false;
+      if (!current.linkedRoadIssueId) {
+        current.linkedRoadIssueId = `50000000-0000-0000-0000-${current.id.slice(-12)}`;
       }
-
-      const afterSummary = `${current.publicationStatus} / ${current.matchStatus} / ${current.caseStatus}`;
+      if (!current.caseStatus || current.caseStatus === 'New') {
+        current.caseStatus = 'Investigating';
+      }
       current.updatedAt = now;
-      current.auditLog = [
-        {
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'approve-new-issue',
+        reason: trimmedReason,
+        before,
+        after: { publicationStatus: current.publicationStatus, roadIssueId: current.linkedRoadIssueId },
+      });
+      submissions[idx] = current;
+
+      return {
+        submissionId: current.id,
+        roadIssueId: current.linkedRoadIssueId,
+        reportId: `60000000-0000-0000-0000-${current.id.slice(-12)}`,
+        cropAssetId: activeMedia.mediaAssetId,
+        cropUrl: activeMedia.cropUrl,
+        publicationStatus: current.publicationStatus,
+        matchStatus: current.matchStatus,
+        replayed: false,
+      };
+    },
+
+    async rejectSubmission(submissionId, reason) {
+      const trimmedReason = requireReason(reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      const now = new Date().toISOString();
+      const before = {
+        publicationStatus: current.publicationStatus,
+        linkedRoadIssueId: current.linkedRoadIssueId,
+      };
+      current.publicationStatus = 'Rejected';
+      current.rephotoRequested = false;
+      current.linkedRoadIssueId = null;
+      current.matchStatus = 'NotChecked';
+      current.updatedAt = now;
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'reject',
+        reason: trimmedReason,
+        before,
+        after: { publicationStatus: 'Rejected' },
+      });
+      submissions[idx] = current;
+      return { submissionId: current.id, action: 'reject' };
+    },
+
+    async requestRephoto(submissionId, reason) {
+      const trimmedReason = requireReason(reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      const now = new Date().toISOString();
+      const before = { rephotoRequested: current.rephotoRequested };
+      current.publicationStatus = 'Review';
+      current.rephotoRequested = true;
+      current.linkedRoadIssueId = null;
+      current.matchStatus = 'NotChecked';
+      current.updatedAt = now;
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'request_rephoto',
+        reason: trimmedReason,
+        before,
+        after: { rephotoRequested: true },
+      });
+      submissions[idx] = current;
+      return { submissionId: current.id, action: 'request_rephoto' };
+    },
+
+    async linkSubmission(submissionId, body) {
+      const trimmedReason = requireReason(body.reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      if (body.candidateListVersion !== current.candidateListVersion || current.candidateListVersion <= 0) {
+        throw new AdminApiError(
+          'Ekrandaki aday listesi güncel değil; bağlama yapılmadı. Güncel başvuru detayı yeniden yüklendi.',
+          { status: 409, kind: 'conflict', errorCode: 'stale_candidates' },
+        );
+      }
+      const now = new Date().toISOString();
+      const before = {
+        linkedRoadIssueId: current.linkedRoadIssueId,
+        matchStatus: current.matchStatus,
+      };
+      current.linkedRoadIssueId = body.targetRoadIssueId;
+      current.matchStatus = 'LinkedExisting';
+      current.publicationStatus = 'Review';
+      current.rephotoRequested = false;
+      current.updatedAt = now;
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'link_issue',
+        reason: trimmedReason,
+        before,
+        after: { linkedRoadIssueId: body.targetRoadIssueId, matchStatus: 'LinkedExisting' },
+      });
+      submissions[idx] = current;
+      return { submissionId: current.id, action: 'link_issue' };
+    },
+
+    async unlinkSubmission(submissionId, reason) {
+      const trimmedReason = requireReason(reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      const now = new Date().toISOString();
+      const before = {
+        linkedRoadIssueId: current.linkedRoadIssueId,
+        matchStatus: current.matchStatus,
+      };
+      current.linkedRoadIssueId = null;
+      current.matchStatus = 'ConfirmedDifferent';
+      current.publicationStatus = 'Review';
+      current.updatedAt = now;
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'unlink_issue',
+        reason: trimmedReason,
+        before,
+        after: { linkedRoadIssueId: null, matchStatus: 'ConfirmedDifferent' },
+      });
+      submissions[idx] = current;
+      return { submissionId: current.id, action: 'unlink_issue' };
+    },
+
+    async adjustSubmissionLocation(submissionId, body) {
+      const trimmedReason = requireReason(body.reason);
+      const idx = findIndexOrThrow(submissionId);
+      const current = structuredClone(submissions[idx]);
+      const now = new Date().toISOString();
+      const before = {
+        latitude: current.location.latitude,
+        longitude: current.location.longitude,
+      };
+      current.location.latitude = body.latitude;
+      current.location.longitude = body.longitude;
+      current.location.source = 'pin';
+      current.updatedAt = now;
+      current.auditLog.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actorEmail: 'admin@sawflaw.local',
+        action: 'adjust_location',
+        reason: trimmedReason,
+        before,
+        after: { latitude: body.latitude, longitude: body.longitude },
+      });
+      submissions[idx] = current;
+      return { submissionId: current.id, action: 'adjust_location' };
+    },
+
+    async resolveRoadIssue(roadIssueId, reason) {
+      const trimmedReason = requireReason(reason);
+      const now = new Date().toISOString();
+      let matched = false;
+      submissions = submissions.map((item) => {
+        if (item.linkedRoadIssueId !== roadIssueId) return item;
+        matched = true;
+        const copy = structuredClone(item);
+        const before = { caseStatus: copy.caseStatus ?? 'New' };
+        copy.caseStatus = 'Resolved';
+        copy.updatedAt = now;
+        copy.auditLog.unshift({
           id: `aud-${Date.now()}`,
           timestamp: now,
-          actorEmail,
-          action: actionLabel,
-          beforeSummary,
-          afterSummary,
+          actorEmail: 'admin@sawflaw.local',
+          action: 'resolve',
           reason: trimmedReason,
-          isMock: true,
-        },
-        ...current.auditLog,
-      ];
+          before,
+          after: { caseStatus: 'Resolved' as CaseStatus },
+        });
+        return copy;
+      });
+      if (!matched) {
+        throw new AdminApiError('Bu çukur kaydı bulunamadı.', {
+          status: 404,
+          kind: 'not_found',
+          errorCode: 'not_found',
+        });
+      }
+      return { roadIssueId, status: 'Resolved' };
+    },
 
-      submissions = submissions.map((item, i) => (i === index ? current : item));
-      return structuredClone(current);
+    async submitDecision(submissionId, payload, opts): Promise<DecisionExecutionResult> {
+      const key = opts.idempotencyKey;
+      switch (payload.type) {
+        case 'approve': {
+          const result = await client.approveSubmission(
+            submissionId,
+            { reason: payload.reason, mediaVersion: payload.mediaVersion },
+            key,
+          );
+          return {
+            action: 'approve',
+            roadIssueId: result.roadIssueId,
+            reportId: result.reportId,
+            replayed: result.replayed,
+          };
+        }
+        case 'reject':
+          await client.rejectSubmission(submissionId, payload.reason, key);
+          return { action: 'reject' };
+        case 'request_rephoto':
+          await client.requestRephoto(submissionId, payload.reason, key);
+          return { action: 'request_rephoto' };
+        case 'link_issue':
+          await client.linkSubmission(
+            submissionId,
+            {
+              reason: payload.reason,
+              targetRoadIssueId: payload.targetRoadIssueId,
+              candidateListVersion: payload.candidateListVersion,
+            },
+            key,
+          );
+          return { action: 'link_issue' };
+        case 'unlink_issue':
+          await client.unlinkSubmission(submissionId, payload.reason, key);
+          return { action: 'unlink_issue' };
+        case 'adjust_location':
+          await client.adjustSubmissionLocation(
+            submissionId,
+            {
+              reason: payload.reason,
+              latitude: payload.latitude,
+              longitude: payload.longitude,
+            },
+            key,
+          );
+          return { action: 'adjust_location' };
+        case 'resolve_issue': {
+          const result = await client.resolveRoadIssue(payload.roadIssueId, payload.reason, key);
+          return { action: 'resolve_issue', roadIssueId: result.roadIssueId };
+        }
+      }
     },
   };
+
+  return client;
 }
