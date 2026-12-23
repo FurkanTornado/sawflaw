@@ -476,8 +476,10 @@ function matchesFilter(item: ReviewSubmission, filter: ReviewFilterKey): boolean
   }
 }
 
-export function createMockAdminApiClient(): AdminApiClient {
-  let submissions = buildInitialMockSubmissions();
+export function createMockAdminApiClient(
+  initialSubmissions: ReviewSubmission[] = buildInitialMockSubmissions(),
+): AdminApiClient {
+  let submissions = structuredClone(initialSubmissions);
 
   return {
     isMock: true,
@@ -526,7 +528,16 @@ export function createMockAdminApiClient(): AdminApiClient {
       let actionLabel = '';
 
       switch (payload.type) {
-        case 'approve':
+        case 'approve': {
+          const activeMedia = current.mediaVersions.find(
+            (media) => media.version === current.activeMediaVersion,
+          );
+          if (!activeMedia?.detections.length) {
+            throw new Error('Onay verilemez: etkin medya sürümünde tespit bulunamadı.');
+          }
+          if (!activeMedia.cropDataUrl.trim()) {
+            throw new Error('Onay verilemez: etkin medya sürümünde esas kırpım bulunamadı.');
+          }
           if (!payload.privacyVerified) {
             throw new Error(
               'Onay öncesi kırpımda yüz ve plaka bulunmadığı doğrulanmalıdır (ADR-009).',
@@ -543,6 +554,7 @@ export function createMockAdminApiClient(): AdminApiClient {
           }
           actionLabel = 'Onaylandı ve yayımlandı (yüz/plaka kontrol edildi)';
           break;
+        }
 
         case 'reject':
           current.publicationStatus = 'Rejected';

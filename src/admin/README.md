@@ -10,7 +10,11 @@ npm install
 npm run dev
 ```
 
-Varsayılan Vite proxy hedefi `http://localhost:5000` adresidir (`VITE_API_PROXY_TARGET` ile değiştirilebilir).
+Varsayılan Vite proxy hedefi `http://localhost:5055` adresidir (`VITE_API_PROXY_TARGET` ile değiştirilebilir). Backend API'yi depo kökünden bu adreste başlatın:
+
+```bash
+ASPNETCORE_URLS=http://127.0.0.1:5055 dotnet run --project src/backend/SawFlaw.Api/SawFlaw.Api.csproj
+```
 
 - **Gerçek API:** `POST /api/auth/login` (ve yönetici yetki doğrulaması)
 - **Mock İstemci:** İnceleme listesi, başvuru detayı, tespit kutuları, adaylar, geçmiş/audit ve yönetici karar işlemleri henüz backend uçları (G08/G09 API) hazır olmadığı için tipli `AdminApiClient` arkasında mock olarak çalışır ve arayüzde açıkça işaretlenir.

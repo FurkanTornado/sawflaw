@@ -24,6 +24,14 @@ const ACTION_TABS: Array<{ key: DecisionActionTab; label: string }> = [
 ];
 
 export function DecisionPanel({ submission, onSubmitDecision }: DecisionPanelProps) {
+  const activeMedia = submission.mediaVersions.find(
+    (media) => media.version === submission.activeMediaVersion,
+  );
+  const approvalBlockedReason = !activeMedia?.detections.length
+    ? 'Onay verilemez: etkin medya sürümünde tespit bulunamadı.'
+    : !activeMedia.cropDataUrl.trim()
+      ? 'Onay verilemez: etkin medya sürümünde esas kırpım bulunamadı.'
+      : null;
   const [activeTab, setActiveTab] = useState<DecisionActionTab>('approve');
   const [reason, setReason] = useState('');
   const [privacyVerified, setPrivacyVerified] = useState(false);
@@ -181,6 +189,12 @@ export function DecisionPanel({ submission, onSubmitDecision }: DecisionPanelPro
               edin. Gerçek yayında aday listesi ADR-006 kilidi altında yeniden doğrulanır.
             </div>
 
+            {approvalBlockedReason && (
+              <div className="alert alert-error" role="alert">
+                {approvalBlockedReason}
+              </div>
+            )}
+
             <label className="checkbox-row">
               <input
                 type="checkbox"
@@ -317,7 +331,7 @@ export function DecisionPanel({ submission, onSubmitDecision }: DecisionPanelPro
                 ? 'btn-danger'
                 : 'btn-primary'
           }`}
-          disabled={submitting}
+          disabled={submitting || (activeTab === 'approve' && approvalBlockedReason !== null)}
         >
           {activeTab === 'approve' && 'Onayla ve Yayımla'}
           {activeTab === 'reject' && 'Başvuruyu Reddet'}

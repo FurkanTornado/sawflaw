@@ -59,7 +59,7 @@ export function SubmissionDetail({ submission, onSubmitDecision }: SubmissionDet
       </div>
 
       <DecisionPanel
-        key={`${submission.id}-${submission.updatedAt}`}
+        key={submission.id}
         submission={submission}
         onSubmitDecision={onSubmitDecision}
       />

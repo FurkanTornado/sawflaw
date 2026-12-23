@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { createMockAdminApiClient } from '../api/adminClient';
-import type { AdminSession } from '../types/admin';
+import { DecisionPanel } from '../components/DecisionPanel';
+import type { AdminSession, ReviewSubmission } from '../types/admin';
 
 const apiSession: AdminSession = {
   accessToken: 'fake-token',
@@ -12,6 +13,23 @@ const apiSession: AdminSession = {
   expiresAt: '2026-12-22T23:30:00Z',
   mode: 'api',
 };
+
+const approvalBlockedCases = [
+  {
+    name: 'no detections',
+    expectedReason: /etkin medya sürümünde tespit bulunamadı/i,
+    makeInvalid: (submission: ReviewSubmission) => {
+      submission.mediaVersions[0].detections = [];
+    },
+  },
+  {
+    name: 'no crop',
+    expectedReason: /etkin medya sürümünde esas kırpım bulunamadı/i,
+    makeInvalid: (submission: ReviewSubmission) => {
+      submission.mediaVersions[0].cropDataUrl = '';
+    },
+  },
+];
 
 describe('SawFlaw Admin Panel', () => {
   it('logs in through real login callback and shows visible mock indicator banner', async () => {
@@ -52,10 +70,39 @@ describe('SawFlaw Admin Panel', () => {
     await user.click(screen.getByRole('checkbox'));
     await user.click(screen.getByRole('button', { name: /onayla ve yayımla/i }));
 
+    expect(await screen.findByText(/yerel audit geçmişine eklendi/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/karar gerekçesi/i)).toHaveValue('');
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+
     const auditSection = screen.getByRole('region', { name: /Başvuru geçmişi ve audit/i });
     expect(within(auditSection).getByText(/Onaylandı ve yayımlandı/i)).toBeInTheDocument();
     expect(within(auditSection).getByText(/Kırpım net, çukur doğrulandı\./i)).toBeInTheDocument();
   });
+
+  it.each(approvalBlockedCases)(
+    'disables approval and rejects mock approval when the active media has $name',
+    async ({ makeInvalid, expectedReason }) => {
+      const seedClient = createMockAdminApiClient();
+      const submission = await seedClient.getSubmissionDetail('sub-041');
+      expect(submission).not.toBeNull();
+      makeInvalid(submission!);
+
+      const apiClient = createMockAdminApiClient([submission!]);
+      const onSubmitDecision = vi.fn().mockResolvedValue(undefined);
+      render(<DecisionPanel submission={submission!} onSubmitDecision={onSubmitDecision} />);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(expectedReason);
+      expect(screen.getByRole('button', { name: /onayla ve yayımla/i })).toBeDisabled();
+      expect(onSubmitDecision).not.toHaveBeenCalled();
+      await expect(
+        apiClient.submitDecision(
+          submission!.id,
+          { type: 'approve', reason: 'Kırpım kontrol edildi.', privacyVerified: true },
+          'admin@sawflaw.local',
+        ),
+      ).rejects.toThrow(expectedReason);
+    },
+  );
 
   it('supports switching submissions, media versions, and executing reject/rephoto/link/location/resolve actions', async () => {
     const user = userEvent.setup();
