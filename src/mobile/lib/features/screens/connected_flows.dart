@@ -18,6 +18,28 @@ class _UnavailableStatus extends StatelessWidget {
   );
 }
 
+/// Yöneticinin onayladığı çukur kırpımı. Özel ham fotoğraf burada gösterilmez.
+class _PublicCrop extends StatelessWidget {
+  const _PublicCrop(this.assetId);
+  final String assetId;
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: Image.network(
+      Uri.parse(
+        SawFlawDependencies.of(context).api.config.apiBaseUrl,
+      ).resolve('/api/media/crops/$assetId').toString(),
+      fit: BoxFit.contain,
+      semanticLabel: 'Çukur fotoğrafı',
+      loadingBuilder: (_, child, progress) => progress == null
+          ? child
+          : const Center(child: CircularProgressIndicator()),
+      errorBuilder: (_, _, _) =>
+          const Center(child: Text('Fotoğraf görüntülenemedi.')),
+    ),
+  );
+}
+
 String _flowError(Object error) =>
     error is SawFlawApiException || error is SawFlawLocationException
     ? error.toString()
@@ -360,20 +382,7 @@ class _MatchingDecisionScreenState extends State<MatchingDecisionScreen> {
                   SizedBox(
                     height: 150,
                     child: candidate.safeMediaAssetId != null
-                        ? Image.network(
-                            Uri.parse(
-                                  SawFlawDependencies.of(
-                                    context,
-                                  ).api.config.apiBaseUrl,
-                                )
-                                .resolve(
-                                  '/api/media/crops/${candidate.safeMediaAssetId}',
-                                )
-                                .toString(),
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, _, _) =>
-                                const Text('Kırpım görüntülenemedi.'),
-                          )
+                        ? _PublicCrop(candidate.safeMediaAssetId!)
                         : SawFlawMap(
                             config: SawFlawDependencies.of(context).api.config,
                             initialCenter: LatLng(
@@ -576,6 +585,15 @@ class _NearbyIssuesScreenState extends State<NearbyIssuesScreen> {
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               Text('${issue.observerCount} bağımsız doğrulayıcı'),
+              if (issue.safeMediaAssetId != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: SizedBox(
+                    height: 140,
+                    width: double.infinity,
+                    child: _PublicCrop(issue.safeMediaAssetId!),
+                  ),
+                ),
               FigmaSecondaryButton(
                 label: 'Detayı gör',
                 onPressed: _busy || issue.reportId == null
@@ -664,6 +682,8 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           title: 'Çukur detayı',
           subtitle: 'Yayımlanmış kamu kaydı.',
           children: [
+            if (r.safeMediaAssetId != null)
+              SizedBox(height: 200, child: _PublicCrop(r.safeMediaAssetId!)),
             SizedBox(
               height: 250,
               child: SawFlawMap(
@@ -705,6 +725,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                   0,
                   r.confirmingUsers,
                   true,
+                  r.safeMediaAssetId,
                 ),
               ),
             ),
@@ -772,6 +793,11 @@ class _ConfirmContributionScreenState extends State<ConfirmContributionScreen> {
           message: 'Yakındaki bir çukuru seç.',
         )
       else ...[
+        if (widget.issue!.safeMediaAssetId != null)
+          SizedBox(
+            height: 200,
+            child: _PublicCrop(widget.issue!.safeMediaAssetId!),
+          ),
         FigmaCard(
           child: Text(
             'Çukur #${_shortId(widget.issue!.roadIssueId)} · ${widget.issue!.observerCount} doğrulayıcı',

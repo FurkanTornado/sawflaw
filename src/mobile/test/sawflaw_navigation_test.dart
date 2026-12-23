@@ -161,6 +161,37 @@ void main() {
     },
   );
 
+  testWidgets('location button only moves the map for a gallery photo', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(393, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final draft = SawFlawReportDraft(
+      photoPicker: FakePhotoPicker(),
+      locationProvider: FixedLocationProvider(),
+    );
+    await draft.pickPhoto(SawFlawPhotoSource.gallery);
+    await tester.pumpWidget(
+      SawFlawDependencies(
+        api: FakeSawFlawApi(),
+        draft: draft,
+        child: const MaterialApp(home: LocationSelectScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.my_location));
+    await tester.pump();
+    await tester.pump();
+    expect(draft.selectedPoint, isNull);
+    expect(find.textContaining('Harita bulunduğun yerde'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('location-grid-pin')));
+    await tester.pump();
+    expect(draft.selectedPoint!.latitude, closeTo(40.1, 0.001));
+    expect(draft.selectedPoint!.longitude, closeTo(29.0, 0.001));
+    expect(draft.locationSource, 'pin');
+  });
+
   test('camera photo located by the device is reported as gps', () async {
     final draft = SawFlawReportDraft(
       photoPicker: FakePhotoPicker(),

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -516,6 +516,35 @@ describe('SawFlaw Admin Panel — Real API integration & behavior', () => {
 
     unmount();
     expect(revokeSpy).toHaveBeenCalledWith('blob:media-2');
+  });
+
+  it('draws boxes against the displayed size of a rotated phone photo', async () => {
+    const detail = makeDetail();
+    const media = detail.mediaVersions[0];
+    media.width = 2560; // stored sideways, shown upright through its EXIF orientation
+    media.height = 1920;
+    media.analyses[0].detections = [
+      { ...media.analyses[0].detections[0], x: 192, y: 1280, width: 960, height: 640 },
+    ];
+    render(
+      <MediaInspector
+        submission={detail}
+        fetchMediaUrl={vi.fn().mockResolvedValue('blob:upright')}
+      />,
+    );
+
+    const image = await screen.findByAltText(/ham görsel/i);
+    expect(screen.queryByLabelText('AI tespit kutuları')).not.toBeInTheDocument();
+    Object.defineProperty(image, 'naturalWidth', { value: 1920 });
+    Object.defineProperty(image, 'naturalHeight', { value: 2560 });
+    fireEvent.load(image);
+
+    const box = screen.getByLabelText('AI tespit kutuları').firstElementChild as HTMLElement;
+    expect(box.style.left).toBe('10%');
+    expect(box.style.top).toBe('50%');
+    expect(box.style.width).toBe('50%');
+    expect(box.style.height).toBe('25%');
+    expect(screen.getByText('1920 × 2560 px')).toBeInTheDocument();
   });
 
   it('locks every decision for a published submission of a resolved issue', async () => {

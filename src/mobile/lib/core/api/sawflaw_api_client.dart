@@ -604,13 +604,15 @@ class NearbyIssue {
     this.longitude,
     this.distanceMeters,
     this.observerCount,
-    this.canConfirm,
-  );
+    this.canConfirm, [
+    this.safeMediaAssetId,
+  ]);
   final String roadIssueId;
   final String? reportId;
   final double latitude, longitude, distanceMeters;
   final int observerCount;
   final bool canConfirm;
+  final String? safeMediaAssetId;
   factory NearbyIssue.fromJson(Map<String, dynamic> json) => NearbyIssue(
     _asString(json['roadIssueId']),
     json['reportId'] as String?,
@@ -619,6 +621,7 @@ class NearbyIssue {
     _asDouble(json['distanceMeters']),
     (json['observerCount'] as num?)?.toInt() ?? 0,
     json['canConfirmWithoutPhoto'] == true,
+    json['safeMediaAssetId'] as String?,
   );
 }
 
@@ -697,6 +700,7 @@ class PublicReport {
     required this.publishedAt,
     this.confirmingUsers = 0,
     this.density = 1,
+    this.safeMediaAssetId,
   });
   final String id;
   final String roadIssueId;
@@ -704,6 +708,9 @@ class PublicReport {
   final double longitude;
   final DateTime publishedAt;
   final int confirmingUsers, density;
+
+  /// Yöneticinin onayladığı, herkese açık kırpım.
+  final String? safeMediaAssetId;
 
   factory PublicReport.fromJson(Map<String, dynamic> json) => PublicReport(
     id: '${json['id']}',
@@ -713,6 +720,7 @@ class PublicReport {
     publishedAt: _asDateTime(json['publishedAt']),
     confirmingUsers: (json['confirmingUsers'] as num?)?.toInt() ?? 0,
     density: (json['density'] as num?)?.toInt() ?? 1,
+    safeMediaAssetId: json['safeMediaAssetId'] as String?,
   );
 }
 

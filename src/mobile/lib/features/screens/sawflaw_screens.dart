@@ -1260,6 +1260,7 @@ class LocationSelectScreen extends StatefulWidget {
 class _LocationSelectScreenState extends State<LocationSelectScreen> {
   final MapController _mapController = MapController();
   bool _locating = false;
+  bool _centeredOnDevice = false;
   String? _locationError;
 
   Future<void> _useGps() async {
@@ -1270,6 +1271,14 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
     });
     try {
       final draft = SawFlawDependencies.of(context).draft;
+      if (draft.captureSource == 'gallery') {
+        // Bugünkü GPS eski fotoğrafın yeri sayılmaz; yalnız haritayı yaklaştırır.
+        final here = await draft.readLivePosition();
+        if (!mounted) return;
+        _mapController.move(LatLng(here.latitude, here.longitude), 16);
+        setState(() => _centeredOnDevice = true);
+        return;
+      }
       final point = await draft.useDeviceLocation();
       if (!mounted) return;
       _mapController.move(point, 16);
@@ -1288,7 +1297,7 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
   }
 
   String _coordinateLabel(LatLng? point) {
-    if (point == null) return 'Haritada pin seç veya GPS konumunu al.';
+    if (point == null) return 'Henüz konum seçilmedi';
     return '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}';
   }
 
@@ -1399,10 +1408,10 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
                               heroTag: 'location-current-position',
                               backgroundColor: Colors.white,
                               foregroundColor: SawFlawColors.blue,
-                              onPressed:
-                                  _locating || draft.captureSource == 'gallery'
-                                  ? null
-                                  : _useGps,
+                              tooltip: draft.captureSource == 'gallery'
+                                  ? 'Haritayı bulunduğum yere getir'
+                                  : 'GPS konumumu kullan',
+                              onPressed: _locating ? null : _useGps,
                               child: _locating
                                   ? const SizedBox(
                                       width: 18,
@@ -1452,7 +1461,11 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
                         const SizedBox(height: 5),
                         Text(
                           draft.captureSource == 'gallery'
-                              ? 'Galeri fotoğrafı için çekim konumunu elle pinle.'
+                              ? draft.selectedPoint != null
+                                    ? 'Elle seçilen pin'
+                                    : _centeredOnDevice
+                                    ? 'Harita bulunduğun yerde. Fotoğrafın çekildiği noktaya dokun.'
+                                    : 'Galeri fotoğrafı başka yerde çekilmiş olabilir. Çekildiği noktaya dokun.'
                               : draft.selectedPoint == null
                               ? 'GPS yoksa konumu elle belirle.'
                               : draft.isManualPin
@@ -1484,7 +1497,9 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
                       if (draft.selectedPoint == null) {
                         setState(
                           () => _locationError =
-                              'Devam etmek için GPS konumu al veya haritada pin seç.',
+                              draft.captureSource == 'gallery'
+                              ? 'Devam etmek için fotoğrafın çekildiği noktaya dokun.'
+                              : 'Devam etmek için GPS konumu al veya haritada pin seç.',
                         );
                         return;
                       }

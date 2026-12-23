@@ -32,6 +32,16 @@ class FlowApi extends FakeSawFlawApi {
   }
 
   @override
+  Future<PublicReport> getPublicReport(String reportId) async => PublicReport(
+    id: reportId,
+    roadIssueId: 'issue-1',
+    latitude: 41,
+    longitude: 29,
+    publishedAt: DateTime(2026, 12, 24),
+    safeMediaAssetId: 'photo-1',
+  );
+
+  @override
   Future<void> decideMatch(
     String id,
     int version,
@@ -200,6 +210,25 @@ void main() {
     await tester.tap(find.text('Yeni fotoğrafı gönder'));
     await tester.pumpAndSettle();
     expect(api.rephotos, 1);
+  });
+
+  Finder crop(String id) => find.byWidgetPredicate(
+    (widget) =>
+        widget is Image &&
+        widget.image is NetworkImage &&
+        (widget.image as NetworkImage).url.endsWith('/api/media/crops/$id'),
+  );
+
+  testWidgets('approved photo is shown before confirming a pothole', (
+    tester,
+  ) async {
+    await pumpFlow(tester, FlowApi(), const IssueDetailScreen(reportId: 'r1'));
+    expect(crop('photo-1'), findsOneWidget);
+    await tester.ensureVisible(find.text('Ben de gördüm'));
+    await tester.tap(find.text('Ben de gördüm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Evet, aynı çukuru gördüm'), findsOneWidget);
+    expect(crop('photo-1'), findsOneWidget);
   });
 
   testWidgets('confirmation retries with the same key and GPS measurement', (

@@ -34,7 +34,9 @@ export function MediaInspector({
   const [viewMode, setViewMode] = useState<'raw' | 'crop'>('raw');
   const [showBoxes, setShowBoxes] = useState(true);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [rawSize, setRawSize] = useState<{ url: string; width: number; height: number } | null>(
+    null,
+  );
   const [mediaState, setMediaState] = useState<MediaLoadState>({
     status: 'idle',
     src: null,
@@ -56,8 +58,6 @@ export function MediaInspector({
     : null;
 
   useEffect(() => {
-    setNaturalSize(null);
-
     if (!targetUrl) {
       setMediaState({ status: 'idle', src: null, error: null });
       return;
@@ -115,13 +115,17 @@ export function MediaInspector({
 
   const latestAnalysis = getLatestAnalysis(currentMedia);
   const detections = latestAnalysis?.detections ?? [];
-  const imageWidth = currentMedia.width ?? naturalSize?.width ?? null;
-  const imageHeight = currentMedia.height ?? naturalSize?.height ?? null;
+  // Telefon fotoğrafı yan kaydedilip EXIF notuyla döndürülebilir. Tespit kutuları döndürülmüş görsele göredir;
+  // kayıtlı genişlik/yükseklik ise döndürülmemiştir. Bu yüzden kutular tarayıcının gösterdiği ölçüyle çizilir.
+  const shownSize = rawSize?.url === currentMedia.imageUrl ? rawSize : null;
+  const imageWidth = shownSize?.width ?? currentMedia.width ?? null;
+  const imageHeight = shownSize?.height ?? currentMedia.height ?? null;
   const canRenderBoxes =
     viewMode === 'raw' &&
     showBoxes &&
     mediaState.status === 'loaded' &&
     detections.length > 0 &&
+    shownSize !== null &&
     imageWidth !== null &&
     imageWidth > 0 &&
     imageHeight !== null &&
@@ -211,8 +215,12 @@ export function MediaInspector({
               }
               onLoad={(event) => {
                 const img = event.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+                if (viewMode === 'raw' && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setRawSize({
+                    url: currentMedia.imageUrl,
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                  });
                 }
               }}
             />
