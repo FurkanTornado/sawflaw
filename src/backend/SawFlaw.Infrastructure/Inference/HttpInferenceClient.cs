@@ -121,7 +121,8 @@ public sealed class HttpInferenceClient : IInferenceClient
                 outcome,
                 Math.Max(0, payload.DurationMs),
                 detections,
-                payload.ErrorCode);
+                payload.ErrorCode,
+                payload.CoordinatesOriented ?? false);
         }
     }
 
@@ -215,7 +216,8 @@ public sealed class HttpInferenceClient : IInferenceClient
         string? Outcome,
         int DurationMs,
         List<WireDetection>? Detections,
-        string? ErrorCode);
+        string? ErrorCode,
+        bool? CoordinatesOriented = null);
 
     private sealed record WireCancellationRequest(Guid JobId, int Attempt);
 

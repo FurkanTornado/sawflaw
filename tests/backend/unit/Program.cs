@@ -16,7 +16,7 @@ var checks = new (string Name, bool Passed)[]
     ("resolved issue remains historical", !StatusTransitions.CanTransition(CaseStatus.Resolved, CaseStatus.New)),
     ("submission identifier has a dedicated type", typeof(SubmissionId) != typeof(RoadIssueId)),
     ("report identifier has a dedicated type", typeof(ReportId) != typeof(ObservationId))
-}.Concat(MatchingChecks.All()).ToArray();
+}.Concat(MatchingChecks.All()).Concat(PrimaryDetectionAndCropChecks.All()).ToArray();
 
 foreach (var check in checks) Console.WriteLine($"{(check.Passed ? "PASS" : "FAIL")} {check.Name}");
 Console.WriteLine($"RESULT {checks.Count(check => check.Passed)}/{checks.Length}");

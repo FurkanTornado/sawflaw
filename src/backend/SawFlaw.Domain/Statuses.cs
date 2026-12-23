@@ -45,6 +45,8 @@ public static class StatusTransitions
         (MatchStatus.NoCandidate, MatchStatus.CandidateFound or MatchStatus.ManualReview) => true,
         (MatchStatus.CandidateFound, MatchStatus.AwaitingUser or MatchStatus.LinkedExisting or MatchStatus.ConfirmedDifferent or MatchStatus.ManualReview) => true,
         (MatchStatus.AwaitingUser, MatchStatus.CandidateFound or MatchStatus.LinkedExisting or MatchStatus.ConfirmedDifferent or MatchStatus.ManualReview) => true,
+        (MatchStatus.ConfirmedDifferent, MatchStatus.CandidateFound or MatchStatus.ManualReview) => true,
+        (MatchStatus.ManualReview, MatchStatus.CandidateFound) => true,
         _ => false
     };
 

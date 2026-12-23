@@ -1,14 +1,20 @@
 using System.Text.Json;
 using SawFlaw.Application;
 using SawFlaw.Domain;
+using SawFlaw.Domain.Matching;
+using SawFlaw.Infrastructure.Matching;
 using Npgsql;
 using NpgsqlTypes;
 
 namespace SawFlaw.Infrastructure;
 
-public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlawStore
+public sealed partial class PostgresSawFlawStore(NpgsqlDataSource dataSource, LocationPolicy locationPolicy) : ISawFlawStore
 {
     private const int QueueClaimLockKey = 730041;
+    // ADR-006: common transaction-scoped advisory lock for all final RoadIssue/matching writes.
+    private const int FinalWriteLockKey = 730081;
+
+    private readonly NearbyIssueQuery _nearbyQuery = new(locationPolicy);
 
     public async Task<RegistrationResult> RegisterAsync(NewUser user, CancellationToken cancellationToken)
     {
@@ -68,9 +74,12 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
     public async Task<IReadOnlyList<PublicReport>> GetPublicReportsAsync(CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at
+            SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at,
+                   ma.id
             FROM reports r
             JOIN road_issues ri ON ri.id = r.road_issue_id
+            LEFT JOIN media_assets ma
+                   ON ma.id = r.safe_media_asset_id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
             WHERE r.is_current AND r.visibility = 'public' AND ri.status IN ('New','Investigating')
             ORDER BY r.published_at DESC, r.id
             """;
@@ -85,9 +94,12 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
     public async Task<PublicReport?> GetPublicReportAsync(Guid reportId, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at
+            SELECT r.id, r.road_issue_id, ST_Y(r.location::geometry), ST_X(r.location::geometry), r.published_at,
+                   ma.id
             FROM reports r
             JOIN road_issues ri ON ri.id = r.road_issue_id
+            LEFT JOIN media_assets ma
+                   ON ma.id = r.safe_media_asset_id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
             WHERE r.id = @id AND r.is_current AND r.visibility = 'public' AND ri.status IN ('New','Investigating')
             """;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -100,7 +112,8 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
     public async Task<OwnedSubmission?> GetSubmissionAsync(Guid submissionId, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT id, owner_user_id, processing_status, publication_status, match_status, current_media_version, created_at
+            SELECT id, owner_user_id, processing_status, publication_status, match_status,
+                   current_media_version, created_at, candidate_list_version, linked_road_issue_id, location_source
             FROM submissions WHERE id = @id
             """;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -108,14 +121,14 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         command.Parameters.AddWithValue("id", submissionId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
-        return new OwnedSubmission(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
-            reader.GetString(4), reader.GetInt32(5), reader.GetFieldValue<DateTimeOffset>(6));
+        return ReadOwnedSubmission(reader);
     }
 
     public async Task<IReadOnlyList<OwnedSubmission>> GetSubmissionsForOwnerAsync(Guid ownerUserId, CancellationToken cancellationToken)
     {
         const string sql = """
-            SELECT id, owner_user_id, processing_status, publication_status, match_status, current_media_version, created_at
+            SELECT id, owner_user_id, processing_status, publication_status, match_status,
+                   current_media_version, created_at, candidate_list_version, linked_road_issue_id, location_source
             FROM submissions
             WHERE owner_user_id = @owner
             ORDER BY created_at DESC, id
@@ -127,8 +140,7 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         var items = new List<OwnedSubmission>();
         while (await reader.ReadAsync(cancellationToken))
         {
-            items.Add(new OwnedSubmission(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
-                reader.GetString(4), reader.GetInt32(5), reader.GetFieldValue<DateTimeOffset>(6)));
+            items.Add(ReadOwnedSubmission(reader));
         }
 
         return items;
@@ -148,11 +160,11 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         Guid? insertedId;
         await using (var insertSub = new NpgsqlCommand("""
             INSERT INTO submissions(
-                id, owner_user_id, idempotency_key, request_hash, capture_source,
+                id, owner_user_id, idempotency_key, request_hash, capture_source, location_source,
                 processing_status, publication_status, match_status, current_media_version,
                 captured_at, measured_at, location, location_accuracy_m)
             VALUES (
-                @id, @owner, @key, @requestHash, @captureSource,
+                @id, @owner, @key, @requestHash, @captureSource, @locationSource,
                 'Queued', 'Pending', 'NotChecked', 1,
                 @capturedAt, @measuredAt,
                 CASE WHEN @hasLocation THEN ST_SetSRID(ST_MakePoint(@longitude, @latitude), 4326)::geography ELSE NULL END,
@@ -166,6 +178,7 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             insertSub.Parameters.AddWithValue("key", upload.IdempotencyKey);
             insertSub.Parameters.AddWithValue("requestHash", upload.RequestHash);
             insertSub.Parameters.AddWithValue("captureSource", (object?)upload.CaptureSource ?? DBNull.Value);
+            insertSub.Parameters.AddWithValue("locationSource", (object?)upload.LocationSource ?? DBNull.Value);
             insertSub.Parameters.AddWithValue("capturedAt", (object?)upload.CapturedAt ?? DBNull.Value);
             insertSub.Parameters.AddWithValue("measuredAt", (object?)upload.MeasuredAt ?? DBNull.Value);
             var hasLocation = upload.Latitude.HasValue && upload.Longitude.HasValue;
@@ -216,8 +229,8 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         var jobId = Guid.NewGuid();
         var jobKey = $"analyze:{upload.SubmissionId:N}:v1";
         await using (var insertJob = new NpgsqlCommand("""
-            INSERT INTO jobs(id, submission_id, media_version, idempotency_key, status, attempt, max_attempts)
-            VALUES (@id, @submissionId, 1, @jobKey, 'Queued', 0, @maxAttempts)
+            INSERT INTO jobs(id, submission_id, media_version, job_kind, idempotency_key, status, attempt, max_attempts)
+            VALUES (@id, @submissionId, 1, 'analyze', @jobKey, 'Queued', 0, @maxAttempts)
             """, connection, transaction))
         {
             insertJob.Parameters.AddWithValue("id", jobId);
@@ -259,25 +272,40 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             nameof(MatchStatus.NotChecked));
     }
 
-    public async Task<PrivateMediaAssetRecord?> GetPrivateMediaAssetAsync(Guid submissionId, int version, CancellationToken cancellationToken)
+    public async Task<PrivateMediaAssetRecord?> GetPrivateMediaAssetAsync(Guid submissionId, int version, string kind, CancellationToken cancellationToken)
     {
         const string sql = """
             SELECT ma.id, ma.submission_id, s.owner_user_id, ma.version, ma.kind, ma.visibility,
                    ma.storage_key, COALESCE(ma.content_type, 'application/octet-stream'), ma.sha256, COALESCE(ma.byte_length, 0)
             FROM media_assets ma
             JOIN submissions s ON s.id = ma.submission_id
-            WHERE ma.submission_id = @submissionId AND ma.version = @version AND ma.kind = 'original'
+            WHERE ma.submission_id = @submissionId AND ma.version = @version AND ma.kind = @kind
             """;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue("submissionId", submissionId);
         command.Parameters.AddWithValue("version", version);
+        command.Parameters.AddWithValue("kind", kind);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
-        return new PrivateMediaAssetRecord(
-            reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt32(3),
-            reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
-            reader.GetString(8), reader.GetInt64(9));
+        return ReadMediaAsset(reader);
+    }
+
+    public async Task<PrivateMediaAssetRecord?> GetApprovedPublicCropAssetAsync(Guid mediaAssetId, CancellationToken cancellationToken)
+    {
+        const string sql = """
+            SELECT ma.id, ma.submission_id, s.owner_user_id, ma.version, ma.kind, ma.visibility,
+                   ma.storage_key, COALESCE(ma.content_type, 'application/octet-stream'), ma.sha256, COALESCE(ma.byte_length, 0)
+            FROM media_assets ma
+            JOIN submissions s ON s.id = ma.submission_id
+            WHERE ma.id = @id AND ma.kind = 'public-crop' AND ma.visibility = 'public-approved'
+            """;
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("id", mediaAssetId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        return ReadMediaAsset(reader);
     }
 
     public async Task<IReadOnlySet<string>> ListCommittedStorageKeysAsync(CancellationToken cancellationToken)
@@ -308,12 +336,13 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         Guid activeSubmissionId = Guid.Empty;
         Guid activeOwnerUserId = Guid.Empty;
         int activeMediaVersion = 0;
+        string activeJobKind = "analyze";
         int activeAttempt = 0;
         int activeMaxAttempts = defaultMaxAttempts;
         bool activeExpired = false;
 
         await using (var activeCheck = new NpgsqlCommand("""
-            SELECT j.id, j.submission_id, s.owner_user_id, j.media_version, j.attempt,
+            SELECT j.id, j.submission_id, s.owner_user_id, j.media_version, j.job_kind, j.attempt,
                    COALESCE(j.max_attempts, @defaultMaxAttempts),
                    (j.lease_expires_at IS NULL OR j.lease_expires_at <= now()) AS is_expired
             FROM jobs j
@@ -330,9 +359,10 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                 activeSubmissionId = reader.GetGuid(1);
                 activeOwnerUserId = reader.GetGuid(2);
                 activeMediaVersion = reader.GetInt32(3);
-                activeAttempt = reader.GetInt32(4);
-                activeMaxAttempts = reader.GetInt32(5);
-                activeExpired = reader.GetBoolean(6);
+                activeJobKind = reader.GetString(4);
+                activeAttempt = reader.GetInt32(5);
+                activeMaxAttempts = reader.GetInt32(6);
+                activeExpired = reader.GetBoolean(7);
             }
         }
 
@@ -344,12 +374,13 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                 return new JobClaimResult(null);
             }
 
-            await using (var markRunFailed = new NpgsqlCommand("""
-                UPDATE analysis_runs
-                SET processing_status = 'Failed', finished_at = now(), technical_error_code = 'lease_expired'
-                WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt AND processing_status = 'Processing'
-                """, connection, transaction))
+            if (activeJobKind == "analyze")
             {
+                await using var markRunFailed = new NpgsqlCommand("""
+                    UPDATE analysis_runs
+                    SET processing_status = 'Failed', finished_at = now(), technical_error_code = 'lease_expired'
+                    WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt AND processing_status = 'Processing'
+                    """, connection, transaction);
                 markRunFailed.Parameters.AddWithValue("subId", activeSubmissionId);
                 markRunFailed.Parameters.AddWithValue("mv", activeMediaVersion);
                 markRunFailed.Parameters.AddWithValue("attempt", activeAttempt);
@@ -374,12 +405,13 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                     await requeue.ExecuteNonQueryAsync(cancellationToken);
                 }
 
-                await using (var resetSub = new NpgsqlCommand("""
-                    UPDATE submissions
-                    SET processing_status = 'Queued', updated_at = now()
-                    WHERE id = @subId
-                    """, connection, transaction))
+                if (activeJobKind == "analyze")
                 {
+                    await using var resetSub = new NpgsqlCommand("""
+                        UPDATE submissions
+                        SET processing_status = 'Queued', updated_at = now()
+                        WHERE id = @subId
+                        """, connection, transaction);
                     resetSub.Parameters.AddWithValue("subId", activeSubmissionId);
                     await resetSub.ExecuteNonQueryAsync(cancellationToken);
                 }
@@ -403,26 +435,27 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                     await failJob.ExecuteNonQueryAsync(cancellationToken);
                 }
 
-                await using (var failSub = new NpgsqlCommand("""
-                    UPDATE submissions
-                    SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
-                    WHERE id = @subId
-                    """, connection, transaction))
+                if (activeJobKind == "analyze")
                 {
+                    await using var failSub = new NpgsqlCommand("""
+                        UPDATE submissions
+                        SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
+                        WHERE id = @subId
+                        """, connection, transaction);
                     failSub.Parameters.AddWithValue("subId", activeSubmissionId);
                     await failSub.ExecuteNonQueryAsync(cancellationToken);
-                }
 
-                await EmitIdempotentNotificationAsync(
-                    connection,
-                    transaction,
-                    activeOwnerUserId,
-                    $"submission-analysis-result:{activeSubmissionId:N}:v{activeMediaVersion}",
-                    "analysis-result",
-                    "analysis-result",
-                    activeSubmissionId,
-                    new { submissionId = activeSubmissionId, mediaVersion = activeMediaVersion, outcome = "lease_expired_review" },
-                    cancellationToken);
+                    await EmitIdempotentNotificationAsync(
+                        connection,
+                        transaction,
+                        activeOwnerUserId,
+                        $"submission-analysis-result:{activeSubmissionId:N}:v{activeMediaVersion}",
+                        "analysis-result",
+                        "analysis-result",
+                        activeSubmissionId,
+                        new { submissionId = activeSubmissionId, mediaVersion = activeMediaVersion, outcome = "lease_expired_review" },
+                        cancellationToken);
+                }
 
                 reclaimed = new ReclaimedLeaseInfo(activeJobId.Value, activeSubmissionId, activeAttempt, "failed-review");
             }
@@ -434,10 +467,16 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             SELECT j.id, j.submission_id, s.owner_user_id, ma.id, j.media_version, j.attempt,
                    COALESCE(j.max_attempts, @defaultMaxAttempts),
                    ma.storage_key, COALESCE(ma.content_type, 'application/octet-stream'),
-                   ma.sha256, COALESCE(ma.byte_length, 0), COALESCE(ma.width, 0), COALESCE(ma.height, 0)
+                   ma.sha256, COALESCE(ma.byte_length, 0), COALESCE(ma.width, 0), COALESCE(ma.height, 0),
+                   j.job_kind,
+                   CASE WHEN s.location IS NOT NULL THEN ST_Y(s.location::geometry) ELSE NULL END,
+                   CASE WHEN s.location IS NOT NULL THEN ST_X(s.location::geometry) ELSE NULL END,
+                   s.location_accuracy_m, s.measured_at, s.location_source,
+                   crop.storage_key, crop.sha256
             FROM jobs j
             JOIN submissions s ON s.id = j.submission_id
             JOIN media_assets ma ON ma.submission_id = j.submission_id AND ma.version = j.media_version AND ma.kind = 'original'
+            LEFT JOIN media_assets crop ON crop.submission_id = j.submission_id AND crop.version = j.media_version AND crop.kind = 'public-crop'
             WHERE j.status = 'Queued' AND j.available_at <= now()
             ORDER BY j.available_at ASC, j.created_at ASC, j.id ASC
             LIMIT 1
@@ -464,7 +503,15 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                     reader.GetString(9),
                     reader.GetInt64(10),
                     reader.GetInt32(11),
-                    reader.GetInt32(12));
+                    reader.GetInt32(12),
+                    reader.GetString(13),
+                    reader.IsDBNull(14) ? null : reader.GetDouble(14),
+                    reader.IsDBNull(15) ? null : reader.GetDouble(15),
+                    reader.IsDBNull(16) ? null : reader.GetDouble(16),
+                    reader.IsDBNull(17) ? null : reader.GetFieldValue<DateTimeOffset>(17),
+                    reader.IsDBNull(18) ? null : reader.GetString(18),
+                    reader.IsDBNull(19) ? null : reader.GetString(19),
+                    reader.IsDBNull(20) ? null : reader.GetString(20));
             }
         }
 
@@ -503,23 +550,24 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             };
         }
 
-        await using (var updateSub = new NpgsqlCommand("""
-            UPDATE submissions
-            SET processing_status = 'Processing', updated_at = now()
-            WHERE id = @subId
-            """, connection, transaction))
+        if (candidate.JobKind == "analyze")
         {
-            updateSub.Parameters.AddWithValue("subId", candidate.SubmissionId);
-            await updateSub.ExecuteNonQueryAsync(cancellationToken);
-        }
+            await using (var updateSub = new NpgsqlCommand("""
+                UPDATE submissions
+                SET processing_status = 'Processing', updated_at = now()
+                WHERE id = @subId
+                """, connection, transaction))
+            {
+                updateSub.Parameters.AddWithValue("subId", candidate.SubmissionId);
+                await updateSub.ExecuteNonQueryAsync(cancellationToken);
+            }
 
-        await using (var upsertRun = new NpgsqlCommand("""
-            INSERT INTO analysis_runs(id, submission_id, media_version, attempt, processing_status, started_at)
-            VALUES (@id, @subId, @mv, @attempt, 'Processing', now())
-            ON CONFLICT (submission_id, media_version, attempt)
-            DO UPDATE SET processing_status = 'Processing', started_at = now(), finished_at = NULL, technical_error_code = NULL
-            """, connection, transaction))
-        {
+            await using var upsertRun = new NpgsqlCommand("""
+                INSERT INTO analysis_runs(id, submission_id, media_version, attempt, processing_status, started_at)
+                VALUES (@id, @subId, @mv, @attempt, 'Processing', now())
+                ON CONFLICT (submission_id, media_version, attempt)
+                DO UPDATE SET processing_status = 'Processing', started_at = now(), finished_at = NULL, technical_error_code = NULL
+                """, connection, transaction);
             upsertRun.Parameters.AddWithValue("id", Guid.NewGuid());
             upsertRun.Parameters.AddWithValue("subId", candidate.SubmissionId);
             upsertRun.Parameters.AddWithValue("mv", candidate.MediaVersion);
@@ -543,164 +591,6 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         command.Parameters.AddWithValue("jobId", jobId);
         command.Parameters.AddWithValue("workerId", workerId);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
-    }
-
-    public async Task<bool> CompleteJobSuccessAsync(ClaimedAnalysisJob job, InferenceResponse response, CancellationToken cancellationToken)
-    {
-        string targetPub;
-        string targetMatch;
-        string eventKey;
-        string eventType;
-        string notificationKind;
-
-        EnsureTransition(StatusTransitions.CanTransition(ProcessingStatus.Processing, ProcessingStatus.Succeeded),
-            "Invalid Processing -> Succeeded transition.");
-
-        switch (response.Outcome)
-        {
-            case InferenceOutcomeKind.AwaitingUser:
-                // Valid domain chain: NotChecked -> CandidateFound -> AwaitingUser.
-                // Job completes and releases worker lease immediately (AC-05).
-                EnsureTransition(
-                    StatusTransitions.CanTransition(MatchStatus.NotChecked, MatchStatus.CandidateFound)
-                    && StatusTransitions.CanTransition(MatchStatus.CandidateFound, MatchStatus.AwaitingUser),
-                    "Invalid match transition to AwaitingUser.");
-                targetPub = nameof(PublicationStatus.Pending);
-                targetMatch = nameof(MatchStatus.AwaitingUser);
-                eventKey = $"submission-match-request:{job.SubmissionId:N}:v{job.MediaVersion}";
-                eventType = "match-request";
-                notificationKind = "match-request";
-                break;
-
-            case InferenceOutcomeKind.Detected:
-                // G04 mock AI does not auto-publish public reports (open ADR #4 and G08 gate).
-                EnsureTransition(
-                    StatusTransitions.CanTransition(PublicationStatus.Pending, PublicationStatus.Review)
-                    && StatusTransitions.CanTransition(MatchStatus.NotChecked, MatchStatus.NoCandidate),
-                    "Invalid detected transition.");
-                targetPub = nameof(PublicationStatus.Review);
-                targetMatch = nameof(MatchStatus.NoCandidate);
-                eventKey = $"submission-analysis-result:{job.SubmissionId:N}:v{job.MediaVersion}";
-                eventType = "analysis-result";
-                notificationKind = "analysis-result";
-                break;
-
-            case InferenceOutcomeKind.NoDetection:
-            case InferenceOutcomeKind.LowConfidence:
-            case InferenceOutcomeKind.InvalidQuality:
-                // AC-09: never auto-reject uncertain/no-detection/invalid-quality; route to Review.
-                EnsureTransition(
-                    StatusTransitions.CanTransition(PublicationStatus.Pending, PublicationStatus.Review)
-                    && StatusTransitions.CanTransition(MatchStatus.NotChecked, MatchStatus.ManualReview),
-                    "Invalid review transition.");
-                targetPub = nameof(PublicationStatus.Review);
-                targetMatch = nameof(MatchStatus.ManualReview);
-                eventKey = $"submission-analysis-result:{job.SubmissionId:N}:v{job.MediaVersion}";
-                eventType = "analysis-result";
-                notificationKind = "analysis-result";
-                break;
-
-            default:
-                throw new InvalidOperationException($"Unsupported outcome: {response.Outcome}");
-        }
-
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        // Fencing check: only complete if this worker still owns the Processing lease.
-        await using (var completeJob = new NpgsqlCommand("""
-            UPDATE jobs
-            SET status = 'Succeeded', lease_owner = NULL, lease_expires_at = NULL,
-                finished_at = now(), last_error_code = NULL, last_error_message = NULL, updated_at = now()
-            WHERE id = @jobId AND status = 'Processing' AND lease_owner = @workerId
-            """, connection, transaction))
-        {
-            completeJob.Parameters.AddWithValue("jobId", job.JobId);
-            completeJob.Parameters.AddWithValue("workerId", job.LeaseOwner);
-            if (await completeJob.ExecuteNonQueryAsync(cancellationToken) != 1)
-            {
-                await transaction.RollbackAsync(cancellationToken);
-                return false;
-            }
-        }
-
-        Guid analysisRunId;
-        await using (var updateRun = new NpgsqlCommand("""
-            UPDATE analysis_runs
-            SET processing_status = 'Succeeded',
-                model_version = @modelVersion,
-                policy_version = @policyVersion,
-                finished_at = now(),
-                technical_error_code = @errorCode
-            WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt
-            RETURNING id
-            """, connection, transaction))
-        {
-            updateRun.Parameters.AddWithValue("modelVersion", response.ModelVersion);
-            updateRun.Parameters.AddWithValue("policyVersion", response.PolicyVersion);
-            updateRun.Parameters.AddWithValue("errorCode", (object?)response.ErrorCode ?? DBNull.Value);
-            updateRun.Parameters.AddWithValue("subId", job.SubmissionId);
-            updateRun.Parameters.AddWithValue("mv", job.MediaVersion);
-            updateRun.Parameters.AddWithValue("attempt", job.Attempt);
-            analysisRunId = (Guid)(await updateRun.ExecuteScalarAsync(cancellationToken))!;
-        }
-
-        foreach (var d in response.Detections)
-        {
-            await using var insertDet = new NpgsqlCommand("""
-                INSERT INTO detections(id, analysis_run_id, detection_index, confidence, x, y, width, height, is_primary)
-                VALUES (@id, @runId, @idx, @conf, @x, @y, @w, @h, @isPrimary)
-                ON CONFLICT (analysis_run_id, detection_index) DO NOTHING
-                """, connection, transaction);
-            insertDet.Parameters.AddWithValue("id", Guid.NewGuid());
-            insertDet.Parameters.AddWithValue("runId", analysisRunId);
-            insertDet.Parameters.AddWithValue("idx", d.DetectionIndex);
-            insertDet.Parameters.AddWithValue("conf", d.Confidence);
-            insertDet.Parameters.AddWithValue("x", d.X);
-            insertDet.Parameters.AddWithValue("y", d.Y);
-            insertDet.Parameters.AddWithValue("w", d.Width);
-            insertDet.Parameters.AddWithValue("h", d.Height);
-            insertDet.Parameters.AddWithValue("isPrimary", d.IsPrimary);
-            await insertDet.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var updateSub = new NpgsqlCommand("""
-            UPDATE submissions
-            SET processing_status = 'Succeeded',
-                publication_status = @pub,
-                match_status = @match,
-                updated_at = now()
-            WHERE id = @subId AND current_media_version = @mv
-            """, connection, transaction))
-        {
-            updateSub.Parameters.AddWithValue("pub", targetPub);
-            updateSub.Parameters.AddWithValue("match", targetMatch);
-            updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
-            updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
-            await updateSub.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await EmitIdempotentNotificationAsync(
-            connection,
-            transaction,
-            job.OwnerUserId,
-            eventKey,
-            eventType,
-            notificationKind,
-            job.SubmissionId,
-            new
-            {
-                submissionId = job.SubmissionId,
-                mediaVersion = job.MediaVersion,
-                attempt = job.Attempt,
-                outcome = response.Outcome.ToString(),
-                modelVersion = response.ModelVersion,
-                isMock = response.IsMock
-            },
-            cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
-        return true;
     }
 
     public async Task<bool> CompleteJobFailureAsync(
@@ -746,28 +636,31 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                 }
             }
 
-            await using (var updateRun = new NpgsqlCommand("""
-                UPDATE analysis_runs
-                SET processing_status = 'Failed', finished_at = now(), technical_error_code = @errorCode
-                WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt
-                """, connection, transaction))
+            if (job.JobKind == "analyze")
             {
-                updateRun.Parameters.AddWithValue("errorCode", errorCode);
-                updateRun.Parameters.AddWithValue("subId", job.SubmissionId);
-                updateRun.Parameters.AddWithValue("mv", job.MediaVersion);
-                updateRun.Parameters.AddWithValue("attempt", job.Attempt);
-                await updateRun.ExecuteNonQueryAsync(cancellationToken);
-            }
+                await using (var updateRun = new NpgsqlCommand("""
+                    UPDATE analysis_runs
+                    SET processing_status = 'Failed', finished_at = now(), technical_error_code = @errorCode
+                    WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt
+                    """, connection, transaction))
+                {
+                    updateRun.Parameters.AddWithValue("errorCode", errorCode);
+                    updateRun.Parameters.AddWithValue("subId", job.SubmissionId);
+                    updateRun.Parameters.AddWithValue("mv", job.MediaVersion);
+                    updateRun.Parameters.AddWithValue("attempt", job.Attempt);
+                    await updateRun.ExecuteNonQueryAsync(cancellationToken);
+                }
 
-            await using (var updateSub = new NpgsqlCommand("""
-                UPDATE submissions
-                SET processing_status = 'Queued', updated_at = now()
-                WHERE id = @subId AND current_media_version = @mv
-                """, connection, transaction))
-            {
-                updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
-                updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
-                await updateSub.ExecuteNonQueryAsync(cancellationToken);
+                await using (var updateSub = new NpgsqlCommand("""
+                    UPDATE submissions
+                    SET processing_status = 'Queued', updated_at = now()
+                    WHERE id = @subId AND current_media_version = @mv
+                    """, connection, transaction))
+                {
+                    updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
+                    updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
+                    await updateSub.ExecuteNonQueryAsync(cancellationToken);
+                }
             }
         }
         else
@@ -791,41 +684,44 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                 }
             }
 
-            await using (var updateRun = new NpgsqlCommand("""
-                UPDATE analysis_runs
-                SET processing_status = 'Failed', finished_at = now(), technical_error_code = @errorCode
-                WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt
-                """, connection, transaction))
+            if (job.JobKind == "analyze")
             {
-                updateRun.Parameters.AddWithValue("errorCode", errorCode);
-                updateRun.Parameters.AddWithValue("subId", job.SubmissionId);
-                updateRun.Parameters.AddWithValue("mv", job.MediaVersion);
-                updateRun.Parameters.AddWithValue("attempt", job.Attempt);
-                await updateRun.ExecuteNonQueryAsync(cancellationToken);
-            }
+                await using (var updateRun = new NpgsqlCommand("""
+                    UPDATE analysis_runs
+                    SET processing_status = 'Failed', finished_at = now(), technical_error_code = @errorCode
+                    WHERE submission_id = @subId AND media_version = @mv AND attempt = @attempt
+                    """, connection, transaction))
+                {
+                    updateRun.Parameters.AddWithValue("errorCode", errorCode);
+                    updateRun.Parameters.AddWithValue("subId", job.SubmissionId);
+                    updateRun.Parameters.AddWithValue("mv", job.MediaVersion);
+                    updateRun.Parameters.AddWithValue("attempt", job.Attempt);
+                    await updateRun.ExecuteNonQueryAsync(cancellationToken);
+                }
 
-            // AC-09: photo preserved; exhausted technical failures route to admin Review, never auto-Rejected.
-            await using (var updateSub = new NpgsqlCommand("""
-                UPDATE submissions
-                SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
-                WHERE id = @subId AND current_media_version = @mv
-                """, connection, transaction))
-            {
-                updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
-                updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
-                await updateSub.ExecuteNonQueryAsync(cancellationToken);
-            }
+                // AC-09: photo preserved; exhausted technical failures route to admin Review, never auto-Rejected.
+                await using (var updateSub = new NpgsqlCommand("""
+                    UPDATE submissions
+                    SET processing_status = 'Failed', publication_status = 'Review', match_status = 'ManualReview', updated_at = now()
+                    WHERE id = @subId AND current_media_version = @mv
+                    """, connection, transaction))
+                {
+                    updateSub.Parameters.AddWithValue("subId", job.SubmissionId);
+                    updateSub.Parameters.AddWithValue("mv", job.MediaVersion);
+                    await updateSub.ExecuteNonQueryAsync(cancellationToken);
+                }
 
-            await EmitIdempotentNotificationAsync(
-                connection,
-                transaction,
-                job.OwnerUserId,
-                $"submission-analysis-result:{job.SubmissionId:N}:v{job.MediaVersion}",
-                "analysis-result",
-                "analysis-result",
-                job.SubmissionId,
-                new { submissionId = job.SubmissionId, mediaVersion = job.MediaVersion, attempt = job.Attempt, errorCode, routedToReview = true },
-                cancellationToken);
+                await EmitIdempotentNotificationAsync(
+                    connection,
+                    transaction,
+                    job.OwnerUserId,
+                    $"submission-analysis-result:{job.SubmissionId:N}:v{job.MediaVersion}",
+                    "analysis-result",
+                    "analysis-result",
+                    job.SubmissionId,
+                    new { submissionId = job.SubmissionId, mediaVersion = job.MediaVersion, attempt = job.Attempt, errorCode, routedToReview = true },
+                    cancellationToken);
+            }
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -837,18 +733,70 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        await using (var exists = new NpgsqlCommand("SELECT 1 FROM road_issues WHERE id = @id", connection, transaction))
+        // 1) Check idempotency key first so conflicting reuse always returns 409 Conflict (AC-04 / G03 contract).
+        await using (var idemLookup = new NpgsqlCommand("""
+            SELECT id, road_issue_id
+            FROM observations
+            WHERE user_id = @user AND idempotency_key = @key
+            LIMIT 1
+            """, connection, transaction))
         {
-            exists.Parameters.AddWithValue("id", observation.RoadIssueId);
-            if (await exists.ExecuteScalarAsync(cancellationToken) is null)
-                return new ObservationWriteResult(ObservationWriteResultKind.RoadIssueNotFound);
+            idemLookup.Parameters.AddWithValue("user", observation.UserId);
+            idemLookup.Parameters.AddWithValue("key", observation.IdempotencyKey);
+            await using var reader = await idemLookup.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                var existingId = reader.GetGuid(0);
+                var existingIssueId = reader.GetGuid(1);
+                await reader.CloseAsync();
+                if (existingIssueId == observation.RoadIssueId)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                    return new ObservationWriteResult(ObservationWriteResultKind.Existing, existingId, PolicyVersion: locationPolicy.Version);
+                }
+
+                await transaction.RollbackAsync(cancellationToken);
+                return new ObservationWriteResult(ObservationWriteResultKind.Conflict);
+            }
         }
 
+        // 2) Verify target road issue is active & published, and measure PostGIS geodesic distance (G06 / K05 / AC-10).
+        var measurement = new LocationMeasurement(
+            observation.Latitude,
+            observation.Longitude,
+            observation.AccuracyMeters,
+            observation.MeasuredAt,
+            observation.LocationSource);
+
+        var distance = await _nearbyQuery.FindDistanceAsync(
+            new RoadIssueId(observation.RoadIssueId),
+            measurement,
+            connection,
+            transaction,
+            cancellationToken);
+        if (distance is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new ObservationWriteResult(ObservationWriteResultKind.RoadIssueNotFound);
+        }
+
+        var proximity = locationPolicy.CheckProximity(measurement, distance.Value, DateTimeOffset.UtcNow);
+        if (proximity != ProximityResult.Accepted)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new ObservationWriteResult(
+                ObservationWriteResultKind.ProximityRejected,
+                ProximityFailure: proximity,
+                DistanceMeters: distance.Value,
+                PolicyVersion: locationPolicy.Version);
+        }
+
+        // 3) Enforce unique (road_issue_id, user_id) so one user is never counted twice (AC-10).
         await using (var insert = new NpgsqlCommand("""
-            INSERT INTO observations(id, road_issue_id, user_id, idempotency_key, location, measured_at, accuracy_m)
+            INSERT INTO observations(id, road_issue_id, user_id, idempotency_key, location, measured_at, accuracy_m, observation_kind)
             VALUES (@id, @issue, @user, @key,
                     ST_SetSRID(ST_MakePoint(@longitude, @latitude), 4326)::geography,
-                    @measured, @accuracy)
+                    @measured, @accuracy, 'photoless')
             ON CONFLICT DO NOTHING
             RETURNING id
             """, connection, transaction))
@@ -863,36 +811,46 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             insert.Parameters.AddWithValue("accuracy", NpgsqlDbType.Double, observation.AccuracyMeters);
             if (await insert.ExecuteScalarAsync(cancellationToken) is Guid inserted)
             {
+                await WriteAuditLogAsync(
+                    connection,
+                    transaction,
+                    $"observation-confirmed:{inserted:N}",
+                    observation.UserId,
+                    "Observation",
+                    inserted,
+                    "photoless-confirm",
+                    null,
+                    null,
+                    new { roadIssueId = observation.RoadIssueId, distanceMeters = distance.Value, policyVersion = locationPolicy.Version },
+                    cancellationToken);
+
                 await transaction.CommitAsync(cancellationToken);
-                return new ObservationWriteResult(ObservationWriteResultKind.Created, inserted);
+                return new ObservationWriteResult(
+                    ObservationWriteResultKind.Created,
+                    inserted,
+                    DistanceMeters: distance.Value,
+                    PolicyVersion: locationPolicy.Version);
             }
         }
 
-        var existing = new List<(Guid Id, Guid IssueId)>();
-        await using (var lookup = new NpgsqlCommand("""
-            SELECT id, road_issue_id
+        await using (var existingByUserIssue = new NpgsqlCommand("""
+            SELECT id
             FROM observations
-            WHERE (road_issue_id = @issue AND user_id = @user)
-               OR (user_id = @user AND idempotency_key = @key)
-            ORDER BY created_at
-            LIMIT 2
+            WHERE road_issue_id = @issue AND user_id = @user
+            LIMIT 1
             """, connection, transaction))
         {
-            lookup.Parameters.AddWithValue("issue", observation.RoadIssueId);
-            lookup.Parameters.AddWithValue("user", observation.UserId);
-            lookup.Parameters.AddWithValue("key", observation.IdempotencyKey);
-            await using var reader = await lookup.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken)) existing.Add((reader.GetGuid(0), reader.GetGuid(1)));
-        }
-        if (existing.Count == 1 && existing[0].IssueId == observation.RoadIssueId)
-        {
-            await transaction.CommitAsync(cancellationToken);
-            return new ObservationWriteResult(ObservationWriteResultKind.Existing, existing[0].Id);
-        }
-        if (existing.Count > 0)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return new ObservationWriteResult(ObservationWriteResultKind.Conflict);
+            existingByUserIssue.Parameters.AddWithValue("issue", observation.RoadIssueId);
+            existingByUserIssue.Parameters.AddWithValue("user", observation.UserId);
+            if (await existingByUserIssue.ExecuteScalarAsync(cancellationToken) is Guid existingId)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return new ObservationWriteResult(
+                    ObservationWriteResultKind.Existing,
+                    existingId,
+                    DistanceMeters: distance.Value,
+                    PolicyVersion: locationPolicy.Version);
+            }
         }
 
         await transaction.RollbackAsync(cancellationToken);
@@ -927,7 +885,7 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
                    s.processing_status, s.publication_status, s.match_status
             FROM submissions s
             LEFT JOIN media_assets ma ON ma.submission_id = s.id AND ma.version = s.current_media_version AND ma.kind = 'original'
-            LEFT JOIN jobs j ON j.submission_id = s.id AND j.media_version = s.current_media_version
+            LEFT JOIN jobs j ON j.submission_id = s.id AND j.media_version = s.current_media_version AND j.job_kind = 'analyze'
             WHERE s.owner_user_id = @owner AND s.idempotency_key = @key
             """, connection, transaction);
         command.Parameters.AddWithValue("owner", ownerUserId);
@@ -943,6 +901,16 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
             reader.GetString(5),
             reader.GetString(6),
             reader.GetString(7));
+    }
+
+    private static async Task AcquireFinalWriteLockAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        await using var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@key)", connection, transaction);
+        lockCmd.Parameters.AddWithValue("key", FinalWriteLockKey);
+        await lockCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task EmitIdempotentNotificationAsync(
@@ -995,11 +963,79 @@ public sealed class PostgresSawFlawStore(NpgsqlDataSource dataSource) : ISawFlaw
         await insertNotification.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    private static async Task WriteAuditLogAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string eventKey,
+        Guid? actorUserId,
+        string entityType,
+        Guid entityId,
+        string action,
+        string? reason,
+        object? beforeState,
+        object? afterState,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO audit_logs(id, event_key, actor_user_id, entity_type, entity_id, action, reason, before_state, after_state)
+            VALUES (@id, @eventKey, @actor, @entityType, @entityId, @action, @reason, @before::jsonb, @after::jsonb)
+            ON CONFLICT (event_key) DO NOTHING
+            """, connection, transaction);
+        cmd.Parameters.AddWithValue("id", Guid.NewGuid());
+        cmd.Parameters.AddWithValue("eventKey", eventKey);
+        cmd.Parameters.AddWithValue("actor", (object?)actorUserId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("entityType", entityType);
+        cmd.Parameters.AddWithValue("entityId", entityId);
+        cmd.Parameters.AddWithValue("action", action);
+        cmd.Parameters.AddWithValue("reason", (object?)reason ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("before", beforeState is null ? DBNull.Value : JsonSerializer.Serialize(beforeState));
+        cmd.Parameters.AddWithValue("after", afterState is null ? DBNull.Value : JsonSerializer.Serialize(afterState));
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private static void EnsureTransition(bool allowed, string message)
     {
         if (!allowed) throw new InvalidOperationException(message);
     }
 
     private static PublicReport ReadPublicReport(NpgsqlDataReader reader) => new(
-        reader.GetGuid(0), reader.GetGuid(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetFieldValue<DateTimeOffset>(4));
+        reader.GetGuid(0),
+        reader.GetGuid(1),
+        reader.GetDouble(2),
+        reader.GetDouble(3),
+        reader.GetFieldValue<DateTimeOffset>(4),
+        reader.IsDBNull(5) ? null : reader.GetGuid(5));
+
+    private static OwnedSubmission ReadOwnedSubmission(NpgsqlDataReader reader) => new(
+        reader.GetGuid(0),
+        reader.GetGuid(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.GetString(4),
+        reader.GetInt32(5),
+        reader.GetFieldValue<DateTimeOffset>(6),
+        reader.GetInt32(7),
+        reader.IsDBNull(8) ? null : reader.GetGuid(8),
+        reader.IsDBNull(9) ? null : reader.GetString(9));
+
+    private static PrivateMediaAssetRecord ReadMediaAsset(NpgsqlDataReader reader) => new(
+        reader.GetGuid(0),
+        reader.GetGuid(1),
+        reader.GetGuid(2),
+        reader.GetInt32(3),
+        reader.GetString(4),
+        reader.GetString(5),
+        reader.GetString(6),
+        reader.GetString(7),
+        reader.GetString(8),
+        reader.GetInt64(9));
+
+    public static LocationSource ParseLocationSourceOrDefault(string? raw, LocationSource fallback) =>
+        raw?.Trim().ToLowerInvariant() switch
+        {
+            "gps" => LocationSource.Gps,
+            "exif" => LocationSource.Exif,
+            "pin" => LocationSource.Pin,
+            _ => fallback
+        };
 }

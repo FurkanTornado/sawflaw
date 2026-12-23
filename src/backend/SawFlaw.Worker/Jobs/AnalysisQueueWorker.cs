@@ -2,6 +2,8 @@ using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SawFlaw.Application;
+using SawFlaw.Domain.Matching;
+using SawFlaw.Infrastructure;
 using SawFlaw.Infrastructure.Inference;
 
 namespace SawFlaw.Worker.Jobs;
@@ -25,6 +27,8 @@ public sealed class AnalysisQueueWorker(
     ISawFlawStore store,
     IPrivateMediaStorage mediaStorage,
     IInferenceClient inferenceClient,
+    IImageCropProcessor cropProcessor,
+    IVisualSimilarityScorer visualScorer,
     WorkerRuntimeOptions options,
     ILogger<AnalysisQueueWorker> logger) : BackgroundService
 {
@@ -73,7 +77,14 @@ public sealed class AnalysisQueueWorker(
                     continue;
                 }
 
-                await ProcessSingleJobAsync(claimResult.Job, stoppingToken);
+                if (string.Equals(claimResult.Job.JobKind, "rescore", StringComparison.Ordinal))
+                {
+                    await ProcessRescoreJobAsync(claimResult.Job, stoppingToken);
+                }
+                else
+                {
+                    await ProcessAnalyzeJobAsync(claimResult.Job, stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -96,7 +107,64 @@ public sealed class AnalysisQueueWorker(
         logger.LogInformation("WORKER_STOPPED workerId={WorkerId}", options.WorkerId);
     }
 
-    private async Task ProcessSingleJobAsync(ClaimedAnalysisJob job, CancellationToken stoppingToken)
+    private async Task ProcessRescoreJobAsync(ClaimedAnalysisJob job, CancellationToken stoppingToken)
+    {
+        logger.LogInformation(
+            "RESCORE_JOB_CLAIMED jobId={JobId} submissionId={SubmissionId} mediaVersion={MediaVersion} attempt={Attempt}",
+            job.JobId,
+            job.SubmissionId,
+            job.MediaVersion,
+            job.Attempt);
+
+        using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var renewalTask = RenewLeaseLoopAsync(job.JobId, leaseCts.Token);
+
+        try
+        {
+            VisualScoreResponse? visualScores = null;
+            if (job.Latitude.HasValue && job.Longitude.HasValue && !string.IsNullOrWhiteSpace(job.CropStorageKey))
+            {
+                var measurement = new LocationMeasurement(
+                    job.Latitude.Value,
+                    job.Longitude.Value,
+                    job.AccuracyMeters,
+                    job.MeasuredAt,
+                    PostgresSawFlawStore.ParseLocationSourceOrDefault(job.LocationSource, LocationSource.Pin));
+
+                var candidates = await store.FindVisualScoreCandidatesAsync(measurement, stoppingToken);
+                if (candidates.Count > 0)
+                {
+                    visualScores = await ScoreCandidatesSafeAsync(
+                        new VisualScoreRequest(job.SubmissionId, job.MediaVersion, job.CropStorageKey, candidates),
+                        stoppingToken);
+                }
+            }
+
+            var persisted = await store.CompleteRescoreJobAsync(job, visualScores, stoppingToken);
+            logger.LogInformation(
+                "RESCORE_JOB_COMPLETED jobId={JobId} submissionId={SubmissionId} persisted={Persisted} scoredCount={ScoredCount}",
+                job.JobId,
+                job.SubmissionId,
+                persisted,
+                visualScores?.Scores.Count ?? 0);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "RESCORE_JOB_FAILED jobId={JobId} submissionId={SubmissionId}", job.JobId, job.SubmissionId);
+            await HandleFailureAsync(job, "rescore_error", ex.Message, stoppingToken);
+        }
+        finally
+        {
+            leaseCts.Cancel();
+            await AwaitQuietlyAsync(renewalTask);
+        }
+    }
+
+    private async Task ProcessAnalyzeJobAsync(ClaimedAnalysisJob job, CancellationToken stoppingToken)
     {
         logger.LogInformation(
             "JOB_CLAIMED jobId={JobId} submissionId={SubmissionId} mediaVersion={MediaVersion} attempt={Attempt} maxAttempts={MaxAttempts} leaseOwner={LeaseOwner}",
@@ -184,44 +252,13 @@ public sealed class AnalysisQueueWorker(
         finally
         {
             stopwatch.Stop();
+        }
+
+        if (response is null)
+        {
             leaseCts.Cancel();
             await AwaitQuietlyAsync(renewalTask);
-        }
 
-        if (response is not null)
-        {
-            logger.LogInformation(
-                "AI_CALL_END jobId={JobId} submissionId={SubmissionId} attempt={Attempt} elapsedMs={ElapsedMs} outcome={Outcome} isMock={IsMock} modelVersion={ModelVersion}",
-                job.JobId,
-                job.SubmissionId,
-                job.Attempt,
-                stopwatch.ElapsedMilliseconds,
-                response.Outcome,
-                response.IsMock,
-                response.ModelVersion);
-
-            var persisted = await store.CompleteJobSuccessAsync(job, response, stoppingToken);
-            if (persisted)
-            {
-                logger.LogInformation(
-                    "JOB_COMPLETED jobId={JobId} submissionId={SubmissionId} attempt={Attempt} outcome={Outcome} workerReleased=true",
-                    job.JobId,
-                    job.SubmissionId,
-                    job.Attempt,
-                    response.Outcome);
-            }
-            else
-            {
-                logger.LogWarning(
-                    "JOB_FENCING_SKIPPED jobId={JobId} submissionId={SubmissionId} attempt={Attempt} leaseOwner={LeaseOwner}",
-                    job.JobId,
-                    job.SubmissionId,
-                    job.Attempt,
-                    job.LeaseOwner);
-            }
-        }
-        else
-        {
             logger.LogWarning(
                 "AI_CALL_FAILED jobId={JobId} submissionId={SubmissionId} attempt={Attempt} elapsedMs={ElapsedMs} errorCode={ErrorCode}",
                 job.JobId,
@@ -231,6 +268,158 @@ public sealed class AnalysisQueueWorker(
                 failureCode);
 
             await HandleFailureAsync(job, failureCode ?? "ai_error", failureMessage ?? "Inference failed.", stoppingToken);
+            return;
+        }
+
+        logger.LogInformation(
+            "AI_CALL_END jobId={JobId} submissionId={SubmissionId} attempt={Attempt} elapsedMs={ElapsedMs} outcome={Outcome} isMock={IsMock} modelVersion={ModelVersion}",
+            job.JobId,
+            job.SubmissionId,
+            job.Attempt,
+            stopwatch.ElapsedMilliseconds,
+            response.Outcome,
+            response.IsMock,
+            response.ModelVersion);
+
+        IReadOnlyList<OrientedDetection>? orientedDetections = null;
+        PreparedCropAsset? preparedCrop = null;
+        VisualScoreResponse? visualScores = null;
+
+        try
+        {
+            // Step 1 (outside DB locks): select primary detection (ADR-007) and generate EXIF-free crop (AC-06/AC-07).
+            if (response.Detections.Count > 0)
+            {
+                (orientedDetections, preparedCrop) = await PreparePrimaryCropAsync(job, response, stoppingToken);
+            }
+
+            // Step 2 (outside DB locks): compute visual similarity scores for nearby active candidates (K04 / ADR-006).
+            if (response.Outcome == InferenceOutcomeKind.Detected
+                && preparedCrop is not null
+                && job.Latitude.HasValue && job.Longitude.HasValue)
+            {
+                var measurement = new LocationMeasurement(
+                    job.Latitude.Value,
+                    job.Longitude.Value,
+                    job.AccuracyMeters,
+                    job.MeasuredAt,
+                    PostgresSawFlawStore.ParseLocationSourceOrDefault(job.LocationSource, LocationSource.Pin));
+
+                var candidates = await store.FindVisualScoreCandidatesAsync(measurement, stoppingToken);
+                if (candidates.Count > 0)
+                {
+                    visualScores = await ScoreCandidatesSafeAsync(
+                        new VisualScoreRequest(job.SubmissionId, job.MediaVersion, preparedCrop.StorageKey, candidates),
+                        stoppingToken);
+                }
+            }
+        }
+        finally
+        {
+            leaseCts.Cancel();
+            await AwaitQuietlyAsync(renewalTask);
+        }
+
+        var persisted = await store.CompleteJobSuccessAsync(
+            job,
+            response,
+            orientedDetections,
+            preparedCrop,
+            visualScores,
+            stoppingToken);
+
+        if (persisted)
+        {
+            logger.LogInformation(
+                "JOB_COMPLETED jobId={JobId} submissionId={SubmissionId} attempt={Attempt} outcome={Outcome} cropCreated={CropCreated} workerReleased=true",
+                job.JobId,
+                job.SubmissionId,
+                job.Attempt,
+                response.Outcome,
+                preparedCrop is not null);
+        }
+        else
+        {
+            if (preparedCrop is not null)
+            {
+                await mediaStorage.TryDeleteUncommittedAsync(preparedCrop.StorageKey, CancellationToken.None);
+            }
+
+            logger.LogWarning(
+                "JOB_FENCING_SKIPPED jobId={JobId} submissionId={SubmissionId} attempt={Attempt} leaseOwner={LeaseOwner}",
+                job.JobId,
+                job.SubmissionId,
+                job.Attempt,
+                job.LeaseOwner);
+        }
+    }
+
+    private async Task<(IReadOnlyList<OrientedDetection>? Detections, PreparedCropAsset? Crop)> PreparePrimaryCropAsync(
+        ClaimedAnalysisJob job,
+        InferenceResponse response,
+        CancellationToken stoppingToken)
+    {
+        await using var stream = await mediaStorage.OpenReadVerifiedAsync(job.StorageKey, job.Sha256, stoppingToken);
+        if (stream is null)
+            return (null, null);
+
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms, stoppingToken);
+        var originalBytes = ms.ToArray();
+
+        var cropOutcome = cropProcessor.SelectPrimaryAndCrop(
+            originalBytes,
+            response.Detections,
+            response.CoordinatesOriented);
+
+        if (!cropOutcome.Succeeded || cropOutcome.Crop is null)
+        {
+            logger.LogWarning(
+                "CROP_GENERATION_SKIPPED jobId={JobId} submissionId={SubmissionId} errorCode={ErrorCode} error={Error}",
+                job.JobId,
+                job.SubmissionId,
+                cropOutcome.ErrorCode,
+                cropOutcome.ErrorMessage);
+            return (cropOutcome.Selection?.Detections, null);
+        }
+
+        var cropAssetId = Guid.NewGuid();
+        var cropStorageKey = await mediaStorage.StageAndCommitAsync(
+            job.SubmissionId,
+            job.MediaVersion,
+            cropAssetId,
+            cropOutcome.Crop.FileExtension,
+            cropOutcome.Crop.Bytes,
+            stoppingToken);
+
+        var prepared = new PreparedCropAsset(
+            cropAssetId,
+            cropStorageKey,
+            cropOutcome.Crop.ContentType,
+            cropOutcome.Crop.Sha256,
+            cropOutcome.Crop.Bytes.LongLength,
+            cropOutcome.Crop.Width,
+            cropOutcome.Crop.Height);
+
+        return (cropOutcome.Selection?.Detections, prepared);
+    }
+
+    private async Task<VisualScoreResponse?> ScoreCandidatesSafeAsync(
+        VisualScoreRequest request,
+        CancellationToken stoppingToken)
+    {
+        try
+        {
+            return await visualScorer.ScoreAsync(request, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "VISUAL_SCORING_FALLBACK_TO_DISTANCE submissionId={SubmissionId}", request.SubmissionId);
+            return null;
         }
     }
 
@@ -290,10 +479,6 @@ public sealed class AnalysisQueueWorker(
             }
         }
 
-        // The worker timeout is local only. The service owns the execution slot
-        // and must enforce its own deadline; only its terminal acknowledgement
-        // proves the particular remote attempt ended. Never drain an unbounded
-        // analysis task or renew this job lease while doing so.
         analysisCts.Cancel();
         _ = analysisTask.ContinueWith(
             static task => _ = task.Exception,

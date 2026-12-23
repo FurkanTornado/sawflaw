@@ -455,7 +455,7 @@ def main() -> None:
         durable_ok = 0
         for r in results:
             sid = r["body"]["submissionId"]
-            skey = psql(f"SELECT storage_key FROM media_assets WHERE submission_id = '{sid}' AND version = 1")
+            skey = psql(f"SELECT storage_key FROM media_assets WHERE submission_id = '{sid}' AND version = 1 AND kind = 'original'")
             fpath = MEDIA_ROOT / skey
             if fpath.is_file() and hashlib.sha256(fpath.read_bytes()).hexdigest() == r["sha256"]:
                 durable_ok += 1
