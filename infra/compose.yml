@@ -1,0 +1,167 @@
+name: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME gerekli}
+x-backend-env: &backend-env
+  ConnectionStrings__SawFlaw: "Host=${DB_HOST:?};Port=${DB_PORT:?};Database=${DB_NAME:?};Username=${DB_USER:?};Password=${DB_PASSWORD:?DB_PASSWORD gerekli}"
+  Authentication__SigningKey: ${AUTH_SIGNING_KEY:?AUTH_SIGNING_KEY gerekli}
+  Media__RootPath: ${MEDIA_PATH:?}
+  DataProtection__KeyDirectory: ${KEYS_PATH:?}
+  Inference__BaseUrl: ${INFERENCE_INTERNAL_URL:?}
+  Inference__InternalToken: ${INTERNAL_TOKEN:?INTERNAL_TOKEN gerekli}
+x-backend-build: &backend-build
+  context: ..
+  dockerfile: infra/docker/backend.Dockerfile
+  args:
+    MEDIA_PATH: ${MEDIA_PATH:?}
+    KEYS_PATH: ${KEYS_PATH:?}
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:?}
+    max-file: "${LOG_MAX_FILES:?}"
+x-service: &service
+  restart: unless-stopped
+  logging: *logging
+  networks: [private]
+services:
+  db:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: infra/docker/postgres.Dockerfile
+      args:
+        PGDATA_PATH: ${PGDATA_PATH:?}
+    environment:
+      POSTGRES_DB: ${DB_NAME:?}
+      POSTGRES_USER: ${DB_USER:?}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+      PGPORT: ${DB_PORT:?}
+      PGDATA: ${PGDATA_PATH:?}
+    command: ["postgres", "-p", "${DB_PORT:?}"]
+    volumes:
+      - postgres:${PGDATA_PATH:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -p \"$$PGPORT\""]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  migrate:
+    build:
+      <<: *backend-build
+      target: api
+    environment: *backend-env
+    command: ["--migrate"]
+    restart: "no"
+    logging: *logging
+    networks: [private]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *service
+    build:
+      <<: *backend-build
+      target: api
+    environment:
+      <<: *backend-env
+      ASPNETCORE_URLS: "http://+:${API_PORT:?}"
+      API_PORT: ${API_PORT:?}
+    networks: [private, edge]
+    volumes:
+      - media:${MEDIA_PATH:?}
+      - keys:${KEYS_PATH:?}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$$API_PORT; printf \"GET /healthz HTTP/1.0\\r\\n\\r\\n\" >&3; grep -q \"200 OK\" <&3'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+  worker:
+    <<: *service
+    build:
+      <<: *backend-build
+      target: worker
+    environment: *backend-env
+    volumes:
+      - media:${MEDIA_PATH:?}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      inference:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  inference:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: infra/docker/inference.Dockerfile
+      args:
+        MEDIA_PATH: ${MEDIA_PATH:?}
+    environment:
+      SAWFLAW_MODEL_PATH: ${MODEL_CONTAINER_PATH:?}
+      SAWFLAW_MODEL_VERSION: ${MODEL_VERSION:?}
+      SAWFLAW_MEDIA_ROOT: ${MEDIA_PATH:?}
+      SAWFLAW_INTERNAL_TOKEN: ${INTERNAL_TOKEN:?}
+      SAWFLAW_CONFIDENCE_THRESHOLD: ${MODEL_CONFIDENCE:?}
+      SAWFLAW_MINIMUM_CONFIDENCE: ${MODEL_MIN_CONFIDENCE:?}
+      SAWFLAW_POLICY_VERSION: ${MODEL_POLICY_VERSION:?}
+      SAWFLAW_CONTRACT_VERSION: ${CONTRACT_VERSION:?}
+      INFERENCE_PORT: ${INFERENCE_PORT:?}
+    volumes:
+      - media:${MEDIA_PATH:?}:ro
+      - type: bind
+        source: ${MODEL_HOST_PATH:?MODEL_HOST_PATH gerekli}
+        target: ${MODEL_CONTAINER_PATH:?}
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; assert os.path.isfile(os.environ['SAWFLAW_MODEL_PATH']); urllib.request.urlopen('http://127.0.0.1:'+os.environ['INFERENCE_PORT']+'/healthz',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+  panel:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: infra/docker/panel.Dockerfile
+    environment:
+      PANEL_PORT: ${PANEL_PORT:?}
+      API_INTERNAL_URL: ${API_INTERNAL_URL:?}
+    networks: [private, edge]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$$PANEL_PORT/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  archive:
+    profiles: [tools]
+    build:
+      <<: *backend-build
+      target: worker
+    entrypoint: ["sh"]
+    environment:
+      MEDIA_PATH: ${MEDIA_PATH:?}
+      KEYS_PATH: ${KEYS_PATH:?}
+    network_mode: none
+    volumes:
+      - media:${MEDIA_PATH:?}
+      - keys:${KEYS_PATH:?}
+    logging: *logging
+volumes:
+  postgres:
+  media:
+  keys:
+networks:
+  private:
+    internal: true
+  edge:

@@ -1,0 +1,7 @@
+services:
+  api:
+    ports:
+      - "${MAC_API_BIND:?}:${API_PUBLIC_PORT:?}:${API_PORT:?}"
+  panel:
+    ports:
+      - "${MAC_PANEL_BIND:?}:${PANEL_PUBLIC_PORT:?}:${PANEL_PORT:?}"
