@@ -1,0 +1,276 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:sawflaw/app.dart';
+import 'package:sawflaw/core/api/admin_api.dart';
+import 'package:sawflaw/core/api/sawflaw_api_client.dart';
+import 'package:sawflaw/core/services/sawflaw_report_draft.dart';
+import 'package:sawflaw/core/widgets/sawflaw_map.dart';
+import 'package:sawflaw/features/screens/sawflaw_screens.dart';
+
+import 'sawflaw_navigation_test.dart' show FakeSawFlawApi, FakePhotoPicker;
+
+class _AdminApi extends FakeSawFlawApi implements AdminSawFlawApi {
+  _AdminApi({required super.signedIn, this.admin = true});
+  bool admin;
+  int version = 1;
+  bool conflict = false;
+  final writes = <(String, int, String, String)>[];
+  @override
+  Future<bool> hasAdminSession() async => signedIn && admin;
+  @override
+  Future<List<AdminReviewItem>> getReviewQueue(int page) async => [
+    AdminReviewItem('12345678-abcd', 'Review', version, 'test@example.test'),
+  ];
+  @override
+  Future<AdminReviewDetail> getReviewDetail(String id) async =>
+      AdminReviewDetail(
+        AdminReviewItem(id, 'Review', version, 'test@example.test'),
+        'Succeeded',
+        'NoCandidate',
+        41,
+        29,
+        100,
+        100,
+        '/image',
+        '/crop',
+        const [AdminDetection(10, 10, 20, 20, .91, true)],
+      );
+  @override
+  Future<Uint8List> getReviewMedia(String path) async => base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+  );
+  @override
+  Future<void> approveReview(
+    String id,
+    int mediaVersion,
+    String reason,
+    String key,
+  ) async {
+    writes.add(('approve', mediaVersion, reason, key));
+    if (conflict) {
+      conflict = false;
+      version++;
+      throw const SawFlawApiException('media_changed', statusCode: 409);
+    }
+  }
+
+  @override
+  Future<void> decideReview(
+    String id,
+    String type,
+    String reason,
+    String key,
+  ) async {
+    writes.add((type, version, reason, key));
+  }
+}
+
+class _Store implements AccessTokenStore {
+  String? token;
+  DateTime? expiry;
+  @override
+  Future<String?> readToken() async => token;
+  @override
+  Future<DateTime?> readExpiry() async => expiry;
+  @override
+  Future<void> clear() async {
+    token = null;
+    expiry = null;
+  }
+
+  @override
+  Future<void> write(String token, DateTime expiresAt) async {
+    this.token = token;
+    expiry = expiresAt;
+  }
+}
+
+void main() {
+  testWidgets('U01/U02 tabs preserve state, bar stays fixed, map owns swipes', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(393, 852));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(SawFlawApp(api: FakeSawFlawApi()));
+    await t.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('tab-profile'));
+    final position = t.getTopLeft(bar);
+    await t.drag(
+      find.text('Yakınındaki yol bildirimleri'),
+      const Offset(-250, 0),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Aktif çukurlar'), findsWidgets);
+    expect(t.getTopLeft(bar), position);
+    await t.drag(find.byType(SawFlawMap).first, const Offset(-200, 0));
+    await t.pumpAndSettle();
+    expect(find.text('Aktif çukurlar'), findsWidgets);
+    await t.tap(bar);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('tab-map')));
+    await t.pumpAndSettle();
+    expect(find.byType(MapScreen), findsOneWidget);
+    expect(find.byType(SawFlawTabShell), findsOneWidget);
+  });
+
+  testWidgets('U03 password visibility toggles for login and registration', (
+    t,
+  ) async {
+    for (final signUp in [false, true]) {
+      await t.pumpWidget(SawFlawApp(api: FakeSawFlawApi()));
+      // Use the same app dependency scope for both forms.
+      await t.pumpWidget(MaterialApp(home: AuthScreen(signUp: signUp)));
+      await t.pumpAndSettle();
+      final field = find.widgetWithText(TextField, '••••••••');
+      expect(t.widget<TextField>(field).obscureText, isTrue);
+      await t.tap(find.byTooltip('Şifreyi göster'));
+      await t.pump();
+      expect(t.widget<TextField>(field).obscureText, isFalse);
+      await t.tap(find.byTooltip('Şifreyi gizle'));
+      await t.pump();
+      expect(t.widget<TextField>(field).obscureText, isTrue);
+    }
+  });
+
+  testWidgets(
+    'U04/U05 admin queue, conflict requires renewed privacy and version',
+    (t) async {
+      final api = _AdminApi(signedIn: true)..conflict = true;
+      await t.binding.setSurfaceSize(const Size(393, 1000));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(SawFlawApp(api: api));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('tab-admin')));
+      await t.pumpAndSettle();
+      await t.tap(find.textContaining('Başvuru #'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.byType(CheckboxListTile));
+      await t.tap(find.byType(CheckboxListTile));
+      await t.enterText(find.byType(TextField), 'Gizlilik kontrol edildi');
+      await t.ensureVisible(find.text('Kararı gönder'));
+      await t.tap(find.text('Kararı gönder'));
+      await t.pumpAndSettle();
+      expect(api.writes.single.$2, 1);
+      expect(
+        t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isFalse,
+      );
+      expect(find.textContaining('Güncel fotoğrafı yeniden'), findsOneWidget);
+      await t.ensureVisible(find.byType(CheckboxListTile));
+      await t.tap(find.byType(CheckboxListTile));
+      await t.ensureVisible(find.text('Kararı gönder'));
+      await t.tap(find.text('Kararı gönder'));
+      await t.pumpAndSettle();
+      expect(api.writes.last.$2, 2);
+      expect(api.writes.first.$4, isNot(api.writes.last.$4));
+      for (final action in ['Reddet', 'Yeni fotoğraf iste']) {
+        await t.tap(find.textContaining('Başvuru #'));
+        await t.pumpAndSettle();
+        await t.ensureVisible(find.text(action));
+        await t.tap(find.text(action));
+        await t.enterText(find.byType(TextField), 'İnceleme gerekçesi');
+        await t.ensureVisible(find.text('Kararı gönder'));
+        await t.tap(find.text('Kararı gönder'));
+        await t.pumpAndSettle();
+      }
+      expect(api.writes.map((w) => w.$1), [
+        'approve',
+        'approve',
+        'reject',
+        'request_rephoto',
+      ]);
+    },
+  );
+
+  testWidgets('U04 non-admin and sign-out hide management', (t) async {
+    final api = _AdminApi(signedIn: true, admin: false);
+    await t.pumpWidget(SawFlawApp(api: api));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tab-admin')), findsNothing);
+    api.admin = true;
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(SawFlawApp(api: api));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tab-admin')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('tab-profile')));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Oturumu kapat'));
+    await t.tap(find.text('Oturumu kapat'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tab-admin')), findsNothing);
+  });
+
+  test(
+    'U06 reads synthetic GPS EXIF, confirms as exif or moves to pin',
+    () async {
+      final bytes = base64Decode(
+        '/9j/4QCIRXhpZgAASUkqAAgAAAABACWIBAABAAAAGgAAAAAAAAAEAAEAAgACAAAATgAAAAIABQADAAAAUAAAAAMAAgACAAAAVwAAAAQABQADAAAAaAAAAAAAAAApAAAAAQAAAAEAAAABAAAADAAAAAEAAAAdAAAAAQAAAAIAAAABAAAAGAAAAAEAAAD/2Q==',
+      );
+      final photo = XFile.fromData(bytes, name: 'synthetic.jpg');
+      final point = await readPhotoLocation(photo);
+      expect(point!.latitude, closeTo(41 + 1 / 60 + 12 / 3600, .00001));
+      expect(point.longitude, closeTo(-(29 + 2 / 60 + 24 / 3600), .00001));
+      final draft = SawFlawReportDraft(
+        photoPicker: FakePhotoPicker(),
+        photoLocationReader: (_) async => point,
+      );
+      await draft.pickPhoto(SawFlawPhotoSource.gallery);
+      expect(draft.locationSource, 'exif');
+      expect(draft.selectedPoint, point);
+      draft.chooseManualPin(const LatLng(40, 28));
+      expect(draft.locationSource, 'pin');
+      expect(
+        await readPhotoLocation(XFile.fromData(Uint8List.fromList([1, 2, 3]))),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'U05 admin HTTP sends version, reason, key and preserves server denial',
+    () async {
+      final store = _Store()
+        ..token =
+            'x.${base64Url.encode(utf8.encode('{"role":["user","admin"]}')).replaceAll('=', '')}.y'
+        ..expiry = DateTime.now().add(const Duration(hours: 1));
+      final requests = <http.Request>[];
+      final client = SawFlawApiClient(
+        config: const SawFlawConfig(apiBaseUrl: 'http://localhost'),
+        tokenStore: store,
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          return http.Response('{"errorCode":"media_changed"}', 409);
+        }),
+      );
+      expect(await client.hasAdminSession(), isTrue);
+      await expectLater(
+        client.approveReview('abc', 3, 'gerekçe', 'key'),
+        throwsA(
+          isA<SawFlawApiException>().having((e) => e.statusCode, 'status', 409),
+        ),
+      );
+      expect(requests.single.headers['Idempotency-Key'], 'key');
+      expect(jsonDecode(requests.single.body), {
+        'reason': 'gerekçe',
+        'mediaVersion': 3,
+      });
+    },
+  );
+
+  testWidgets('U07 main tabs and detail screens do not throw', (t) async {
+    await t.pumpWidget(SawFlawApp(api: FakeSawFlawApi()));
+    await t.pumpAndSettle();
+    for (final tab in ['map', 'history', 'profile', 'home']) {
+      await t.tap(find.byKey(ValueKey('tab-$tab')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+  });
+}

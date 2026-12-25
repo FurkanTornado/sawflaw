@@ -19,12 +19,20 @@ class SawFlawApp extends StatefulWidget {
 
 class _SawFlawAppState extends State<SawFlawApp> {
   late final SawFlawApi _api = widget.api ?? SawFlawApiClient();
+  final _sessionChanges = ValueNotifier<int>(0);
+  @override
+  void dispose() {
+    _sessionChanges.dispose();
+    super.dispose();
+  }
+
   late final SawFlawReportDraft _draft = widget.draft ?? SawFlawReportDraft();
 
   @override
   Widget build(BuildContext context) => SawFlawDependencies(
     api: _api,
     draft: _draft,
+    sessionChanges: _sessionChanges,
     child: MaterialApp(
       title: 'SawFlaw',
       debugShowCheckedModeBanner: false,
@@ -34,8 +42,12 @@ class _SawFlawAppState extends State<SawFlawApp> {
         final screen = SawFlawScreen.fromRoute(settings.name);
         return MaterialPageRoute<void>(
           settings: settings,
-          builder: (_) =>
-              SawFlawScreenView(screen: screen, arguments: settings.arguments),
+          builder: (_) => screen == SawFlawScreen.home
+              ? const SawFlawTabShell()
+              : SawFlawScreenView(
+                  screen: screen,
+                  arguments: settings.arguments,
+                ),
         );
       },
     ),

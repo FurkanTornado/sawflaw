@@ -575,10 +575,29 @@ class FigmaSchematicMap extends StatelessWidget {
       );
 }
 
+class TabNavigationScope extends InheritedWidget {
+  const TabNavigationScope({
+    super.key,
+    required this.select,
+    required this.isAdmin,
+    required super.child,
+  });
+  final ValueChanged<SawFlawTab> select;
+  final bool isAdmin;
+
+  static TabNavigationScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TabNavigationScope>();
+
+  @override
+  bool updateShouldNotify(TabNavigationScope oldWidget) =>
+      select != oldWidget.select || isAdmin != oldWidget.isAdmin;
+}
+
 class FigmaBottomNavigation extends StatelessWidget {
-  const FigmaBottomNavigation({super.key, required this.activeTab});
+  const FigmaBottomNavigation({super.key, required this.activeTab, this.shellBar = false});
 
   final SawFlawTab? activeTab;
+  final bool shellBar;
 
   static const _paths = {
     SawFlawTab.home: '3b67d140479a7979.svg',
@@ -589,6 +608,8 @@ class FigmaBottomNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scope = TabNavigationScope.maybeOf(context);
+    if (scope != null && !shellBar) return const SizedBox.shrink();
     return Container(
       decoration: const BoxDecoration(
         color: SawFlawColors.white,
@@ -626,6 +647,8 @@ class FigmaBottomNavigation extends StatelessWidget {
               ),
               _BottomTabItem(label: 'Geçmiş', tab: SawFlawTab.history, active: activeTab, asset: _paths[SawFlawTab.history]!, route: SawFlawScreen.notificationsAll),
               _BottomTabItem(label: 'Profil', tab: SawFlawTab.profile, active: activeTab, asset: _paths[SawFlawTab.profile]!, route: SawFlawScreen.profile),
+              if (scope?.isAdmin ?? false)
+                _BottomTabItem(label: 'Yönetim', tab: SawFlawTab.admin, active: activeTab, asset: '', route: SawFlawScreen.home),
             ],
           ),
         ),
@@ -656,12 +679,23 @@ class _BottomTabItem extends StatelessWidget {
     return Expanded(
       child: InkWell(
         key: ValueKey('tab-${tab.name}'),
-        onTap: () => Navigator.pushNamed(context, route.route),
+        onTap: () {
+          final scope = TabNavigationScope.maybeOf(context);
+          if (scope != null) {
+            scope.select(tab);
+          } else if (!selected) {
+            Navigator.pushNamed(context, route.route);
+          }
+        },
         child: Padding(
           padding: const EdgeInsets.only(top: 7),
           child: Column(
             children: [
-              figmaAsset(icon, width: 23, height: 23),
+              if (tab == SawFlawTab.admin)
+                Icon(Icons.admin_panel_settings_outlined, size: 23,
+                  color: selected ? SawFlawColors.blue : SawFlawColors.muted)
+              else
+                figmaAsset(icon, width: 23, height: 23),
               const SizedBox(height: 7),
               Text(
                 label,

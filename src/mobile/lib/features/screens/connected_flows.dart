@@ -163,7 +163,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (snapshot.hasError) {
             return _InlineLoadError(
               message: _flowError(snapshot.error!),
-              onRetry: () => setState(() => _future = _load()),
+              onRetry: () => setState(() { _future = _load(); }),
             );
           }
           final items = snapshot.data;

@@ -8,11 +8,18 @@ class SawFlawDependencies extends InheritedWidget {
     super.key,
     required this.api,
     required this.draft,
+    this.sessionChanges,
     required super.child,
   });
 
   final SawFlawApi api;
   final SawFlawReportDraft draft;
+  final ValueNotifier<int>? sessionChanges;
+
+  void notifySessionChanged() {
+    final changes = sessionChanges;
+    if (changes != null) changes.value++;
+  }
 
   static SawFlawDependencies of(BuildContext context) {
     final value = context
@@ -23,5 +30,7 @@ class SawFlawDependencies extends InheritedWidget {
 
   @override
   bool updateShouldNotify(SawFlawDependencies oldWidget) =>
-      api != oldWidget.api || draft != oldWidget.draft;
+      api != oldWidget.api ||
+      draft != oldWidget.draft ||
+      sessionChanges != oldWidget.sessionChanges;
 }

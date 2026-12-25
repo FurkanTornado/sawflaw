@@ -51,4 +51,4 @@ enum SawFlawScreen {
   }
 }
 
-enum SawFlawTab { home, map, history, profile }
+enum SawFlawTab { home, map, history, profile, admin }

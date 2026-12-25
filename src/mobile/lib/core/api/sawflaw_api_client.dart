@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
 import '../services/photo_upload_file.dart';
+import 'admin_api.dart';
 
 class SawFlawConfig {
   const SawFlawConfig({
@@ -105,7 +107,7 @@ abstract interface class SawFlawApi {
   });
 }
 
-class SawFlawApiClient implements SawFlawApi {
+class SawFlawApiClient implements SawFlawApi, AdminSawFlawApi {
   SawFlawApiClient({
     SawFlawConfig config = const SawFlawConfig(),
     AccessTokenStore? tokenStore,
@@ -184,6 +186,102 @@ class SawFlawApiClient implements SawFlawApi {
 
   @override
   Future<void> signOut() => _tokenStore.clear();
+
+  // Claims only control presentation. Every admin endpoint requires server authorization.
+  @override
+  Future<bool> hasAdminSession() async {
+    final token = await _validToken();
+    if (token == null) return false;
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return false;
+      final claims = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      if (claims is! Map) return false;
+      final roles = claims['role'];
+      return roles == 'admin' || (roles is List && roles.contains('admin'));
+    } on FormatException {
+      return false;
+    }
+  }
+
+  @override
+  Future<List<AdminReviewItem>> getReviewQueue(int page) async {
+    final json = _decodeObject(
+      (await _get(
+        '/api/admin/review?filter=review&page=$page&pageSize=25',
+      )).body,
+    );
+    return (json['items'] as List)
+        .map((e) => AdminReviewItem.fromJson(_object(e)))
+        .toList();
+  }
+
+  @override
+  Future<AdminReviewDetail> getReviewDetail(String id) async =>
+      AdminReviewDetail.fromJson(
+        _decodeObject((await _get('/api/admin/submissions/$id')).body),
+      );
+
+  @override
+  Future<Uint8List> getReviewMedia(String path) async {
+    if (!RegExp(
+      r'^/api/submissions/[0-9a-fA-F-]+/media/[0-9]+(/crop)?$',
+    ).hasMatch(path)) {
+      throw const SawFlawApiException('Geçersiz medya adresi.');
+    }
+    return (await _get(path)).bodyBytes;
+  }
+
+  Future<void> _reviewWrite(
+    String path,
+    Map<String, Object> body,
+    String key, {
+    required bool patch,
+  }) async {
+    final headers = await _headers(authenticated: true);
+    headers['content-type'] = 'application/json';
+    headers['Idempotency-Key'] = key;
+    final response = patch
+        ? await _http.patch(
+            _uri(path),
+            headers: headers,
+            body: jsonEncode(body),
+          )
+        : await _http.post(
+            _uri(path),
+            headers: headers,
+            body: jsonEncode(body),
+          );
+    if (response.statusCode != 200) _throwFor(response);
+  }
+
+  @override
+  Future<void> approveReview(
+    String id,
+    int mediaVersion,
+    String reason,
+    String key,
+  ) => _reviewWrite(
+    '/api/admin/submissions/$id/approve',
+    {'reason': reason, 'mediaVersion': mediaVersion},
+    key,
+    patch: false,
+  );
+
+  @override
+  Future<void> decideReview(
+    String id,
+    String type,
+    String reason,
+    String key,
+  ) => _reviewWrite(
+    '/api/admin/submissions/$id/decision',
+    {'type': type, 'reason': reason},
+    key,
+    patch: true,
+  );
 
   Future<http.Response> _get(String path) async {
     final response = await _http.get(

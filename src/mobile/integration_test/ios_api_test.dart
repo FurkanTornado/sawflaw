@@ -173,6 +173,62 @@ void main() {
           );
           await owner.readNotification(retake.id);
           await owner.uploadRephoto(fourth, photo, 'retake-$suffix');
+
+          // AC-11: finish an old analysis after a replacement has been uploaded.
+          const control = String.fromEnvironment('SAWFLAW_CHECK_URL');
+          expect(
+            (await http.get(Uri.parse('$control/_hold-next'))).statusCode,
+            200,
+          );
+          late String raced;
+          try {
+            final receipt = await owner.uploadPhoto(
+              photo: photo,
+              idempotencyKey: 'retake-race-$suffix',
+              captureSource: 'gallery',
+              locationSource: 'pin',
+              latitude: gps.latitude + .04,
+              longitude: gps.longitude,
+            );
+            raced = receipt.submissionId;
+            await waitFor(
+              () async =>
+                  (await http.get(
+                    Uri.parse('$control/_hold-state'),
+                  )).statusCode ==
+                  200,
+            );
+            await adminPost('/api/admin/submissions/$raced/decision', {
+              'type': 'request_rephoto',
+              'reason': 'synthetic race retake',
+            }, patch: true);
+            await owner.uploadRephoto(raced, photo, 'retake-race-new-$suffix');
+          } finally {
+            await http.get(Uri.parse('$control/_release'));
+          }
+          await waitFor(
+            () async =>
+                (await owner.getMySubmission(raced)).processingStatus ==
+                'Succeeded',
+          );
+          expect((await owner.getMySubmission(raced)).currentMediaVersion, 2);
+          final detailResponse = await http.get(
+            Uri.parse('$base/api/admin/submissions/$raced'),
+            headers: {'authorization': 'Bearer ${adminStore.token}'},
+          );
+          expect(detailResponse.statusCode, 200);
+          final detail =
+              jsonDecode(detailResponse.body) as Map<String, dynamic>;
+          final media = detail['mediaVersions'] as List;
+          expect(media.map((m) => m['version']), containsAll([1, 2]));
+          expect(
+            (media.firstWhere((m) => m['version'] == 1)['analyses'] as List),
+            isNotEmpty,
+          );
+          expect(
+            (media.firstWhere((m) => m['version'] == 2)['analyses'] as List),
+            isNotEmpty,
+          );
           final inbox = await other.getNotifications();
           expect(inbox.any((n) => n.kind == 'match-request'), isTrue);
           final nearby = await other.getNearby(
@@ -205,6 +261,165 @@ void main() {
           expect(report.confirmingUsers, greaterThanOrEqualTo(2));
           expect(report.density, greaterThanOrEqualTo(1));
           expect(measurement.accuracy.isFinite, isTrue);
+
+          // AC-10: stale and distant measurements cannot add a contribution.
+          for (final invalid in [
+            GpsMeasurement(
+              live.latitude,
+              live.longitude,
+              live.accuracy,
+              DateTime.now().subtract(const Duration(days: 1)),
+            ),
+            GpsMeasurement(
+              live.latitude + 1,
+              live.longitude,
+              live.accuracy,
+              DateTime.now(),
+            ),
+          ]) {
+            await expectLater(
+              thirdUser.confirmIssue(
+                issue,
+                invalid,
+                'invalid-$suffix-${invalid.latitude}',
+              ),
+              throwsA(
+                isA<SawFlawApiException>().having(
+                  (e) => e.statusCode,
+                  'status',
+                  422,
+                ),
+              ),
+            );
+          }
+
+          // AC-05: the worker continues processing while a user leaves a match open.
+          final waiting = await upload(other, 'waiting-$suffix');
+          final old = await other.getMatches(waiting);
+          expect(old.matchStatus, 'AwaitingUser');
+          final queued = await Future.wait(
+            List.generate(14, (i) => upload(owner, 'queue-$suffix-$i')),
+          );
+          expect(queued, hasLength(14));
+          expect(
+            (await other.getMySubmission(waiting)).matchStatus,
+            'AwaitingUser',
+          );
+          const checkUrl = String.fromEnvironment('SAWFLAW_CHECK_URL');
+          expect(checkUrl, isNotEmpty);
+          final leaseCheck = await http.get(
+            Uri.parse('$checkUrl/_check-waiting/$waiting'),
+          );
+          expect(
+            leaseCheck.statusCode,
+            200,
+            reason: 'Bekleyen başvurunun etkin worker işi olmamalı.',
+          );
+
+          // AC-03 and AC-12: resolving the candidate invalidates the old decision.
+          await adminPost('/api/admin/road-issues/$issue', {
+            'reason': 'synthetic resolved',
+          }, patch: true);
+          await expectLater(
+            other.decideMatch(waiting, old.version, issue, 'stale-$suffix'),
+            throwsA(
+              isA<SawFlawApiException>().having(
+                (e) => e.statusCode,
+                'status',
+                409,
+              ),
+            ),
+          );
+          final refreshed = await other.getMatches(waiting);
+          expect(refreshed.version, greaterThan(old.version));
+          expect(refreshed.candidates, isEmpty);
+          expect(refreshed.requiresEmptyConfirmation, isTrue);
+          await other.decideMatch(
+            waiting,
+            refreshed.version,
+            null,
+            'empty-$suffix',
+          );
+          final replacement = await adminPost(
+            '/api/admin/submissions/$waiting/approve',
+            {'mediaVersion': 1, 'reason': 'synthetic new issue'},
+          );
+          expect(replacement['roadIssueId'], isNot(issue));
+          final active = await owner.getPublicReports();
+          expect(active.any((r) => r.roadIssueId == issue), isFalse);
+          expect(
+            active.any((r) => r.roadIssueId == replacement['roadIssueId']),
+            isTrue,
+          );
+
+          // AC-02: three simultaneous submissions at a new point share one issue.
+          final participants = [owner, other, thirdUser];
+          final ids = await Future.wait(
+            participants.asMap().entries.map((entry) async {
+              final receipt = await entry.value.uploadPhoto(
+                photo: photo,
+                idempotencyKey: 'race-$suffix-${entry.key}',
+                captureSource: 'gallery',
+                locationSource: 'pin',
+                latitude: gps.latitude + .02,
+                longitude: gps.longitude,
+              );
+              await waitFor(
+                () async =>
+                    (await entry.value.getMySubmission(
+                      receipt.submissionId,
+                    )).processingStatus ==
+                    'Succeeded',
+              );
+              return receipt.submissionId;
+            }),
+          );
+          final outcomes = await Future.wait(
+            ids.map((id) async {
+              final response = await http.post(
+                Uri.parse('$base/api/admin/submissions/$id/approve'),
+                headers: {
+                  'authorization': 'Bearer ${adminStore.token}',
+                  'content-type': 'application/json',
+                  'Idempotency-Key': 'race-approve-$id',
+                },
+                body: jsonEncode({
+                  'mediaVersion': 1,
+                  'reason': 'synthetic race',
+                }),
+              );
+              return (
+                response.statusCode,
+                jsonDecode(response.body) as Map<String, dynamic>,
+              );
+            }),
+          );
+          expect(outcomes.where((o) => o.$1 == 200), hasLength(1));
+          expect(outcomes.where((o) => o.$1 == 409), hasLength(2));
+          final winner = outcomes.firstWhere((o) => o.$1 == 200).$2;
+          final sharedIssue = winner['roadIssueId'] as String;
+          for (var i = 0; i < ids.length; i++) {
+            if (outcomes[i].$1 == 200) continue;
+            final candidates = await participants[i].getMatches(ids[i]);
+            expect(
+              candidates.candidates.map((c) => c.roadIssueId),
+              contains(sharedIssue),
+            );
+            await participants[i].decideMatch(
+              ids[i],
+              candidates.version,
+              sharedIssue,
+              'race-select-$suffix-$i',
+            );
+            await adminPost('/api/admin/submissions/${ids[i]}/approve', {
+              'mediaVersion': 1,
+              'reason': 'synthetic linked crop',
+            });
+          }
+          final shared = await owner.getPublicReport(
+            winner['reportId'] as String,
+          );
+          expect(shared.confirmingUsers, 3);
         } finally {
           await dir.delete(recursive: true);
         }

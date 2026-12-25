@@ -169,6 +169,7 @@ void main() {
     final draft = SawFlawReportDraft(
       photoPicker: FakePhotoPicker(),
       locationProvider: FixedLocationProvider(),
+      photoLocationReader: (_) async => null,
     );
     await draft.pickPhoto(SawFlawPhotoSource.gallery);
     await tester.pumpWidget(
@@ -196,6 +197,7 @@ void main() {
     final draft = SawFlawReportDraft(
       photoPicker: FakePhotoPicker(),
       locationProvider: FixedLocationProvider(),
+      photoLocationReader: (_) async => null,
     );
     await draft.pickPhoto(SawFlawPhotoSource.camera);
     await draft.useDeviceLocation();

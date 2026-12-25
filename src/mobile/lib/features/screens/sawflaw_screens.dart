@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../core/api/sawflaw_api_client.dart';
+import '../../core/api/admin_api.dart';
 import '../../core/navigation/sawflaw_screen.dart';
 import '../../core/services/sawflaw_report_draft.dart';
 import '../../core/theme/app_theme.dart';
@@ -14,9 +16,24 @@ import '../../core/widgets/sawflaw_map.dart';
 import '../../core/widgets/sawflaw_dependencies.dart';
 
 part 'connected_flows.dart';
+part 'tab_shell.dart';
+part 'admin_review.dart';
 
-void _go(BuildContext context, SawFlawScreen screen) =>
+void _go(BuildContext context, SawFlawScreen screen) {
+  final scope = TabNavigationScope.maybeOf(context);
+  final tab = switch (screen) {
+    SawFlawScreen.home => SawFlawTab.home,
+    SawFlawScreen.activeMap => SawFlawTab.map,
+    SawFlawScreen.notificationsAll => SawFlawTab.history,
+    SawFlawScreen.profile => SawFlawTab.profile,
+    _ => null,
+  };
+  if (scope != null && tab != null) {
+    scope.select(tab);
+  } else {
     Navigator.pushNamed(context, screen.route);
+  }
+}
 
 double _rev3ScreenScale(BuildContext context) =>
     (MediaQuery.sizeOf(context).width / 393).clamp(1.0, 1.03).toDouble();
@@ -434,7 +451,7 @@ class _HomeSubmissionListState extends State<_HomeSubmissionList> {
       if (snapshot.hasError) {
         return _InlineLoadError(
           message: 'Gönderimlerin alınamadı.',
-          onRetry: () => setState(() => _future = _load()),
+          onRetry: () => setState(() { _future = _load(); }),
         );
       }
       final items = snapshot.data;
@@ -1462,7 +1479,9 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
                         Text(
                           draft.captureSource == 'gallery'
                               ? draft.selectedPoint != null
-                                    ? 'Elle seçilen pin'
+                                    ? (draft.isExifLocation
+                                          ? 'Fotoğrafın konumu (EXIF). Onaylayabilir veya pini taşıyabilirsin.'
+                                          : 'Elle seçilen pin')
                                     : _centeredOnDevice
                                     ? 'Harita bulunduğun yerde. Fotoğrafın çekildiği noktaya dokun.'
                                     : 'Galeri fotoğrafı başka yerde çekilmiş olabilir. Çekildiği noktaya dokun.'
@@ -1496,8 +1515,8 @@ class _LocationSelectScreenState extends State<LocationSelectScreen> {
                     onPressed: () {
                       if (draft.selectedPoint == null) {
                         setState(
-                          () => _locationError =
-                              draft.captureSource == 'gallery'
+                          () =>
+                              _locationError = draft.captureSource == 'gallery'
                               ? 'Devam etmek için fotoğrafın çekildiği noktaya dokun.'
                               : 'Devam etmek için GPS konumu al veya haritada pin seç.',
                         );
@@ -1793,7 +1812,9 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
       setState(() => _error = 'Fotoğraf ve konum seçimi gerekli.');
       return;
     }
-    if (draft.captureSource == 'gallery' && !draft.isManualPin) {
+    if (draft.captureSource == 'gallery' &&
+        !draft.isManualPin &&
+        !draft.isExifLocation) {
       setState(
         () => _error =
             'Galeri fotoğrafı için çekim konumunu haritada elle pinle.',
@@ -1934,7 +1955,11 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
           title: 'Konumu değiştir',
           subtitle: draft.selectedPoint == null
               ? 'Konum seçilmedi'
-              : '${draft.selectedPoint!.latitude.toStringAsFixed(5)}, ${draft.selectedPoint!.longitude.toStringAsFixed(5)}${draft.isManualPin ? ' · Elle seçildi' : ' · GPS'}',
+              : '${draft.selectedPoint!.latitude.toStringAsFixed(5)}, ${draft.selectedPoint!.longitude.toStringAsFixed(5)}${draft.isManualPin
+                    ? ' · Elle seçildi'
+                    : draft.isExifLocation
+                    ? ' · Fotoğraf konumu'
+                    : ' · GPS'}',
           onTap: () => _go(context, SawFlawScreen.locationSelect),
           leadingIcon: Icons.gps_fixed,
           verticalPadding: 16 * scale,
@@ -1983,9 +2008,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _signOut() async {
-    await SawFlawDependencies.of(context).api.signOut();
+    final deps = SawFlawDependencies.of(context);
+    await deps.api.signOut();
+    deps.notifySessionChanged();
     if (!mounted) return;
-    setState(() => _future = _load());
+    setState(() { _future = _load(); });
   }
 
   @override
@@ -2042,7 +2069,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           else if (snapshot.hasError)
             _InlineLoadError(
               message: 'Profil kayıtları alınamadı.',
-              onRetry: () => setState(() => _future = _load()),
+              onRetry: () => setState(() { _future = _load(); }),
             )
           else if (signedOut)
             _SignedOutPrompt(onTap: () => _go(context, SawFlawScreen.signIn))
@@ -2421,6 +2448,7 @@ class _AuthScreenState extends State<AuthScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _busy = false;
+  bool _showPassword = false;
   String? _error;
 
   @override
@@ -2450,9 +2478,11 @@ class _AuthScreenState extends State<AuthScreen> {
       _error = null;
     });
     try {
-      final api = SawFlawDependencies.of(context).api;
+      final deps = SawFlawDependencies.of(context);
+      final api = deps.api;
       if (widget.signUp) await api.register(email, password);
       await api.signIn(email, password);
+      deps.notifySessionChanged();
       if (!mounted) return;
       setState(() => _busy = false);
       if (Navigator.of(context).canPop()) {
@@ -2523,13 +2553,23 @@ class _AuthScreenState extends State<AuthScreen> {
             const SizedBox(height: 7),
             TextField(
               controller: _passwordController,
-              obscureText: true,
+              obscureText: !_showPassword,
               textInputAction: TextInputAction.done,
               autofillHints: widget.signUp
                   ? const [AutofillHints.newPassword]
                   : const [AutofillHints.password],
               onSubmitted: (_) => _submit(),
-              decoration: const InputDecoration(hintText: '••••••••'),
+              decoration: InputDecoration(
+                hintText: '••••••••',
+                suffixIcon: IconButton(
+                  tooltip: _showPassword ? 'Şifreyi gizle' : 'Şifreyi göster',
+                  onPressed: () =>
+                      setState(() => _showPassword = !_showPassword),
+                  icon: Icon(
+                    _showPassword ? Icons.visibility_off : Icons.visibility,
+                  ),
+                ),
+              ),
             ),
             if (!widget.signUp)
               Align(
