@@ -59,7 +59,7 @@ if (!string.IsNullOrWhiteSpace(dpKeyDirectory))
 
 // Configurable local/dev media validation guardrails. Not approved MVP SLA or final product limits.
 var mediaValidationOptions = new MediaValidationOptions(
-    MaxUploadBytes: ReadLongConfig(builder.Configuration, "Media:MaxUploadBytes", 5_242_880),
+    MaxUploadBytes: ReadLongConfig(builder.Configuration, "Media:MaxUploadBytes", 15_728_640),
     MinWidth: ReadIntConfig(builder.Configuration, "Media:MinWidth", 32),
     MinHeight: ReadIntConfig(builder.Configuration, "Media:MinHeight", 32),
     MaxWidth: ReadIntConfig(builder.Configuration, "Media:MaxWidth", 8192),

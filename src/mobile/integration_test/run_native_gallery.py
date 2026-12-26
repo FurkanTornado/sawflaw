@@ -37,7 +37,8 @@ def synthetic_photo(directory):
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     jpg = directory / "synthetic.jpg"
-    run("sips", "-s", "format", "jpeg", str(png), "--out", str(jpg))
+    # Larger than the picker's 2560 px limit, so the check covers the shrinking path.
+    run("sips", "-z", "3024", "4032", "-s", "format", "jpeg", str(png), "--out", str(jpg))
 
     def entry(tag, kind, count, value):
         return struct.pack("<HHI", tag, kind, count) + value

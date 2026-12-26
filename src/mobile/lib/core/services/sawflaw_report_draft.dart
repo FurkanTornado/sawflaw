@@ -24,11 +24,11 @@ class DeviceSawFlawPhotoPicker implements SawFlawPhotoPicker {
     source: source == SawFlawPhotoSource.camera
         ? ImageSource.camera
         : ImageSource.gallery,
-    // Kamera fotoğrafı sunucunun 5 MB sınırını aşmasın diye seçerken
-    // küçültülür; yerel seçici fotoğrafın yönünü korur.
-    maxWidth: source == SawFlawPhotoSource.camera ? _maxPhotoEdge : null,
-    maxHeight: source == SawFlawPhotoSource.camera ? _maxPhotoEdge : null,
-    imageQuality: source == SawFlawPhotoSource.camera ? _photoQuality : null,
+    // Yükleme küçük kalsın diye seçerken küçültülür. Model daha küçük girdiyle
+    // çalışır; yerel seçici fotoğrafın yönünü ve EXIF konumunu korur.
+    maxWidth: _maxPhotoEdge,
+    maxHeight: _maxPhotoEdge,
+    imageQuality: _photoQuality,
     requestFullMetadata: true,
   );
 }

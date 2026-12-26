@@ -598,7 +598,7 @@ class SawFlawApiClient implements SawFlawApi, AdminSawFlawApi {
 const _unsupportedPhotoMessage =
     'Bu dosya türü desteklenmiyor. JPEG, PNG veya WebP bir fotoğraf seç.';
 const _photoTooLargeMessage =
-    'Fotoğraf çok büyük; en fazla 5 MB olabilir. Daha küçük bir fotoğraf seç.';
+    'Fotoğraf çok büyük; en fazla 15 MB olabilir. Daha küçük bir fotoğraf seç.';
 const _unreadablePhotoMessage =
     'Fotoğraf dosyası okunamadı veya bozuk. Başka bir fotoğraf seç.';
 

@@ -88,12 +88,12 @@ void main() {
     expect(bodies, isEmpty);
   });
 
-  test('photo over 5 MB is rejected, exactly 5 MB is sent', () async {
+  test('photo over 15 MB is rejected, exactly 15 MB is sent', () async {
     Uint8List jpegOf(int length) => Uint8List(length)..setAll(0, _jpeg);
 
     await expectLater(
       upload('big.jpg', jpegOf(maxPhotoUploadBytes + 1)),
-      failsWith('en fazla 5 MB'),
+      failsWith('en fazla 15 MB'),
     );
     expect(bodies, isEmpty);
 

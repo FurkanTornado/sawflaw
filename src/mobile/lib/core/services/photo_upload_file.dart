@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'package:http_parser/http_parser.dart';
 
-/// Sunucunun varsayılan `Media:MaxUploadBytes` sınırı (5 MB).
-const maxPhotoUploadBytes = 5 * 1024 * 1024;
+/// Sunucunun varsayılan `Media:MaxUploadBytes` sınırı (15 MB).
+const maxPhotoUploadBytes = 15 * 1024 * 1024;
 
 /// Fotoğraf türünü dosya adından değil içerikten belirler; sunucu da bildirilen
 /// türü dosya imzasıyla karşılaştırır. Desteklenmeyen içerikte `null` döner.
