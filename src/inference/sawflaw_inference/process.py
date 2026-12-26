@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import json
 import sys
 from pathlib import Path
@@ -10,11 +11,24 @@ def _invalid_image() -> dict[str, Any]:
     return {"outcome": "invalid_quality", "detections": [], "errorCode": "invalid_image"}
 
 
+def _primary_index(detections: list[dict[str, float]], image_width: int, image_height: int) -> int:
+    if not detections:
+        return -1
+    center_x, center_y = image_width / 2.0, image_height / 2.0
+    return min(
+        range(len(detections)),
+        key=lambda index: (
+            (detections[index]["x"] + detections[index]["width"] / 2.0 - center_x) ** 2
+            + (detections[index]["y"] + detections[index]["height"] / 2.0 - center_y) ** 2,
+            -detections[index]["confidence"], detections[index]["x"], detections[index]["y"],
+        ),
+    )
+
+
 def analyze(payload: dict[str, Any]) -> dict[str, Any]:
     import cv2
     import numpy as np
     from PIL import Image, ImageOps, UnidentifiedImageError
-    from ultralytics import YOLO
 
     media_path = Path(payload["mediaPath"])
     try:
@@ -30,9 +44,14 @@ def analyze(payload: dict[str, Any]) -> dict[str, Any]:
         return _invalid_image()
 
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    model = YOLO(payload["modelPath"])
-    # Boxes below the floor are noise, not a weak pothole: they must end as no_detection.
-    predictions = model.predict(source=bgr, conf=float(payload["minimumConfidence"]), verbose=False)
+    # Ultralytics initializes user settings on first import; keep its status text
+    # away from the JSON-only stdout protocol used by the parent service.
+    with redirect_stdout(sys.stderr):
+        from ultralytics import YOLO
+
+        model = YOLO(payload["modelPath"])
+        # Boxes below the floor are noise, not a weak pothole: they must end as no_detection.
+        predictions = model.predict(source=bgr, conf=float(payload["minimumConfidence"]), verbose=False)
     boxes = predictions[0].boxes
     candidates: list[dict[str, float]] = []
     if boxes is not None:
@@ -71,16 +90,7 @@ def analyze(payload: dict[str, Any]) -> dict[str, Any]:
         selected = []
         outcome = "no_detection"
 
-    image_center_x = image_width / 2.0
-    image_center_y = image_height / 2.0
-    primary_index = min(
-        range(len(selected)),
-        key=lambda index: (
-            (selected[index]["x"] + selected[index]["width"] / 2.0 - image_center_x) ** 2
-            + (selected[index]["y"] + selected[index]["height"] / 2.0 - image_center_y) ** 2,
-            -selected[index]["confidence"], selected[index]["x"], selected[index]["y"],
-        ),
-    ) if selected else -1
+    primary_index = _primary_index(selected, image_width, image_height)
 
     return {
         "outcome": outcome,

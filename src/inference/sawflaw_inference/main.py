@@ -50,16 +50,18 @@ class CancellationRequest(BaseModel):
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 MODEL_PATH = Path(os.environ.get(
-    "SAWFLAW_MODEL_PATH", str(SERVICE_DIR / "weights" / "sawflaw_synthetic_v1.pt")
+    "SAWFLAW_MODEL_PATH", str(SERVICE_DIR / "weights" / "sawflaw_yolo11s_m01_w03_g07_p01_v1.pt")
 )).expanduser().resolve()
 MEDIA_ROOT = Path(os.environ.get("SAWFLAW_MEDIA_ROOT", "/var/lib/sawflaw/media")).expanduser().resolve()
-MODEL_VERSION = os.environ.get("SAWFLAW_MODEL_VERSION", "sawflaw_synthetic_v1").strip()
+MODEL_VERSION = os.environ.get(
+    "SAWFLAW_MODEL_VERSION", "sawflaw-yolo11s-sawflawv2-g07p01-20261226-v1"
+).strip()
 CONTRACT_VERSION = os.environ.get("SAWFLAW_CONTRACT_VERSION", "g04-mock-v1").strip()
-CONFIDENCE_THRESHOLD = float(os.environ.get("SAWFLAW_CONFIDENCE_THRESHOLD", "0.70"))
-MINIMUM_CONFIDENCE = float(os.environ.get("SAWFLAW_MINIMUM_CONFIDENCE", "0.25"))
+CONFIDENCE_THRESHOLD = float(os.environ.get("SAWFLAW_CONFIDENCE_THRESHOLD", "0.1454356163740158"))
+MINIMUM_CONFIDENCE = float(os.environ.get("SAWFLAW_MINIMUM_CONFIDENCE", "0.13630038499832153"))
 POLICY_VERSION = os.environ.get(
     "SAWFLAW_POLICY_VERSION",
-    f"provisional-sawflaw100-val-conf-{CONFIDENCE_THRESHOLD:.2f}-min-{MINIMUM_CONFIDENCE:.2f}-v2",
+    f"provisional-sawflawv2-g07p01-val-conf-{CONFIDENCE_THRESHOLD:.7f}-min-{MINIMUM_CONFIDENCE:.17g}-v2",
 ).strip()
 INTERNAL_TOKEN = os.environ.get("SAWFLAW_INTERNAL_TOKEN", "")
 
