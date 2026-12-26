@@ -82,7 +82,11 @@ services:
     build:
       <<: *backend-build
       target: worker
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      # A small server needs up to 10 s per photo even when idle. The lease must outlast the timeout.
+      Worker__RequestTimeoutMs: ${WORKER_REQUEST_TIMEOUT_MS:-45000}
+      Worker__LeaseDurationMs: ${WORKER_LEASE_DURATION_MS:-60000}
     volumes:
       - media:${MEDIA_PATH:?}
     depends_on:
