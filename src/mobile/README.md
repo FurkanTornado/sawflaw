@@ -16,7 +16,8 @@ The API base URL has no default. Public map tiles use OpenStreetMap by default, 
 flutter run \
   --dart-define=SAWFLAW_API_BASE_URL=https://api.example.test \
   --dart-define=SAWFLAW_TILE_URL_TEMPLATE=https://tiles.example.test/{z}/{x}/{y}.png \
-  --dart-define=SAWFLAW_TILE_ATTRIBUTION='© Example tile provider'
+  --dart-define=SAWFLAW_TILE_ATTRIBUTION='© Example tile provider' \
+  --dart-define=SAWFLAW_TILE_ATTRIBUTION_URL=https://tiles.example.test/copyright
 ```
 
 Login tokens are stored with `flutter_secure_storage`. A gallery photo requires a manually selected map pin because the current GPS reading does not establish where an older photo was taken. Camera photos can use GPS or a manual pin.

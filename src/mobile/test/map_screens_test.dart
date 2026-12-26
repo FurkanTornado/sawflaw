@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:sawflaw/core/api/sawflaw_api_client.dart';
 import 'package:sawflaw/core/services/sawflaw_report_draft.dart';
 import 'package:sawflaw/core/theme/app_theme.dart';
@@ -8,10 +9,37 @@ import 'package:sawflaw/core/widgets/figma_widgets.dart';
 import 'package:sawflaw/core/widgets/sawflaw_dependencies.dart';
 import 'package:sawflaw/core/widgets/sawflaw_map.dart';
 import 'package:sawflaw/features/screens/sawflaw_screens.dart';
+import 'package:url_launcher_platform_interface/link.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import 'sawflaw_navigation_test.dart' show FakePhotoPicker, FakeSawFlawApi;
 
+class _LinkRecorder extends UrlLauncherPlatform
+    with MockPlatformInterfaceMixin {
+  final opened = <String>[];
+  @override
+  LinkDelegate? get linkDelegate => null;
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    opened.add(url);
+    return true;
+  }
+}
+
 void main() {
+  testWidgets('map attribution opens the licence page', (tester) async {
+    final links = _LinkRecorder();
+    final original = UrlLauncherPlatform.instance;
+    UrlLauncherPlatform.instance = links;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    await tester.pumpWidget(
+      const MaterialApp(home: SawFlawMap(config: SawFlawConfig())),
+    );
+    await tester.tap(find.textContaining('OpenStreetMap', findRichText: true));
+    await tester.pump();
+    expect(links.opened, ['https://www.openstreetmap.org/copyright']);
+  });
+
   Future<void> pumpScreen(
     WidgetTester tester,
     SawFlawApi api,

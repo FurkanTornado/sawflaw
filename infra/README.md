@@ -53,7 +53,7 @@ TARGET_ENV=/secure/sawflaw-restore-ports.env # only API_PUBLIC_PORT and PANEL_PU
 docker compose --env-file .env --env-file "$TARGET_ENV" -p "$TARGET" -f infra/compose.yml -f infra/compose.server.yml build
 ```
 
-Buildx, `compose.yml` içindeki servis build argümanlarını (backend için `MEDIA_PATH` ve `KEYS_PATH` dahil) `.env` üzerinden alır. İmajları hem Mac hem yaygın Linux sunucu mimarisi için yerelde derlemek için depo kökünde çalıştırın:
+Buildx, `compose.yml` içindeki servis build argümanlarını (backend için `MEDIA_PATH` ve `KEYS_PATH` dahil) `.env` üzerinden alır. İmajları hem Mac hem yaygın Linux sunucu mimarisi için yerelde derlemek için önce [yukarıdaki gibi](#macte-başlatma) `.env` dosyasını oluşturun; yoksa komut eksik değişken hatasıyla durur. Sonra depo kökünde çalıştırın:
 
 ```sh
 build_arch() {

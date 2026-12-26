@@ -20,11 +20,16 @@ class SawFlawConfig {
       'SAWFLAW_TILE_ATTRIBUTION',
       defaultValue: '© OpenStreetMap contributors',
     ),
+    this.tileAttributionUrl = const String.fromEnvironment(
+      'SAWFLAW_TILE_ATTRIBUTION_URL',
+      defaultValue: 'https://www.openstreetmap.org/copyright',
+    ),
   });
 
   final String apiBaseUrl;
   final String tileUrlTemplate;
   final String tileAttribution;
+  final String tileAttributionUrl;
 }
 
 abstract interface class AccessTokenStore {

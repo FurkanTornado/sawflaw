@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/sawflaw_api_client.dart';
 import '../theme/app_theme.dart';
@@ -118,7 +119,13 @@ class SawFlawMap extends StatelessWidget {
               ),
           ],
         ),
-      SimpleAttributionLayer.singleLink(text: config.tileAttribution),
+      SimpleAttributionLayer.singleLink(
+        text: config.tileAttribution,
+        onTap: () => launchUrl(
+          Uri.parse(config.tileAttributionUrl),
+          mode: LaunchMode.externalApplication,
+        ),
+      ),
     ],
   );
 }
