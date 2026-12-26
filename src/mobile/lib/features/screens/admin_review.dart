@@ -249,25 +249,13 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
           if (_image != null)
             AspectRatio(
               aspectRatio: 1.4,
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final w = detail.width?.toDouble(),
-                      h = detail.height?.toDouble();
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.memory(
-                        _image!,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: false,
-                      ),
-                      if (w != null && h != null && w > 0 && h > 0)
-                        CustomPaint(
-                          painter: _DetectionPainter(w, h, detail.detections),
-                        ),
-                    ],
-                  );
-                },
+              // Boxes use the EXIF-rotated image, while the API's stored size
+              // does not. Painting on the image's own layout keeps them aligned.
+              child: FittedBox(
+                child: CustomPaint(
+                  foregroundPainter: _DetectionPainter(detail.detections),
+                  child: Image.memory(_image!, gaplessPlayback: false),
+                ),
               ),
             ),
           if (_crop != null) ...[
@@ -333,36 +321,22 @@ class _AdminReviewScreenState extends State<AdminReviewScreen> {
 }
 
 class _DetectionPainter extends CustomPainter {
-  const _DetectionPainter(this.width, this.height, this.detections);
-  final double width, height;
+  const _DetectionPainter(this.detections);
   final List<AdminDetection> detections;
   @override
   void paint(Canvas canvas, Size size) {
-    final scale = (size.width / width < size.height / height)
-        ? size.width / width
-        : size.height / height;
-    final dx = (size.width - width * scale) / 2,
-        dy = (size.height - height * scale) / 2;
+    if (size.isEmpty) return;
     for (final d in detections) {
       final paint = Paint()
         ..color = d.primary ? SawFlawColors.green : SawFlawColors.amber
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2;
-      canvas.drawRect(
-        Rect.fromLTWH(
-          dx + d.x * scale,
-          dy + d.y * scale,
-          d.width * scale,
-          d.height * scale,
-        ),
-        paint,
-      );
+        // The canvas is in image pixels, so the stroke must grow with them.
+        ..strokeWidth = size.longestSide / 150;
+      canvas.drawRect(Rect.fromLTWH(d.x, d.y, d.width, d.height), paint);
     }
   }
 
   @override
   bool shouldRepaint(_DetectionPainter oldDelegate) =>
-      width != oldDelegate.width ||
-      height != oldDelegate.height ||
       detections != oldDelegate.detections;
 }

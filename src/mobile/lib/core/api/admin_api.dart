@@ -21,8 +21,6 @@ class AdminReviewDetail {
     this.matchStatus,
     this.latitude,
     this.longitude,
-    this.width,
-    this.height,
     this.imageUrl,
     this.cropUrl,
     this.detections,
@@ -30,7 +28,6 @@ class AdminReviewDetail {
   final AdminReviewItem item;
   final String processingStatus, matchStatus;
   final double? latitude, longitude;
-  final int? width, height;
   final String? imageUrl, cropUrl;
   final List<AdminDetection> detections;
 
@@ -53,8 +50,6 @@ class AdminReviewDetail {
       json['matchStatus'] as String,
       (location['latitude'] as num?)?.toDouble(),
       (location['longitude'] as num?)?.toDouble(),
-      media?['width'] as int?,
-      media?['height'] as int?,
       media?['imageUrl'] as String?,
       media?['cropUrl'] as String?,
       detections

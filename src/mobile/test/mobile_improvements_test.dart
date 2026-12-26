@@ -36,8 +36,6 @@ class _AdminApi extends FakeSawFlawApi implements AdminSawFlawApi {
         'NoCandidate',
         41,
         29,
-        100,
-        100,
         '/image',
         '/crop',
         const [AdminDetection(10, 10, 20, 20, .91, true)],
@@ -70,6 +68,23 @@ class _AdminApi extends FakeSawFlawApi implements AdminSawFlawApi {
   ) async {
     writes.add((type, version, reason, key));
   }
+}
+
+// 40x20 pixels with EXIF orientation 6, so it is shown as 20x40.
+const _rotatedJpeg =
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAA'
+    'AAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWG'
+    'kJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSk'
+    'pKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAARCAAUACgDASIAAhEBAxEB/8QA'
+    'FQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAA'
+    'AAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJAAAAAAAAAA'
+    'AAf/2Q==';
+
+class _RotatedPhotoApi extends _AdminApi {
+  _RotatedPhotoApi() : super(signedIn: true);
+  @override
+  Future<Uint8List> getReviewMedia(String path) async =>
+      base64Decode(_rotatedJpeg);
 }
 
 class _Store implements AccessTokenStore {
@@ -188,6 +203,30 @@ void main() {
       ]);
     },
   );
+
+  testWidgets('admin review draws boxes on the EXIF-rotated photo', (t) async {
+    await t.pumpWidget(SawFlawApp(api: _RotatedPhotoApi()));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('tab-admin')));
+    await t.pumpAndSettle();
+    await t.tap(find.textContaining('Başvuru #'));
+    await t.pumpAndSettle();
+    final canvas = find.byWidgetPredicate(
+      (w) =>
+          w is CustomPaint &&
+          w.foregroundPainter.runtimeType.toString() == '_DetectionPainter',
+    );
+    final photo = find.descendant(of: canvas, matching: find.byType(Image));
+    await t.runAsync(
+      () => precacheImage(t.widget<Image>(photo).image, t.element(photo)),
+    );
+    await t.pumpAndSettle();
+    expect(t.getSize(canvas), const Size(20, 40));
+    expect(
+      t.renderObject(canvas),
+      paints..rect(rect: const Rect.fromLTWH(10, 10, 20, 20)),
+    );
+  });
 
   testWidgets('U04 non-admin and sign-out hide management', (t) async {
     final api = _AdminApi(signedIn: true, admin: false);

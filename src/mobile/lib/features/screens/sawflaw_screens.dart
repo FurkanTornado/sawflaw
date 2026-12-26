@@ -451,7 +451,9 @@ class _HomeSubmissionListState extends State<_HomeSubmissionList> {
       if (snapshot.hasError) {
         return _InlineLoadError(
           message: 'Gönderimlerin alınamadı.',
-          onRetry: () => setState(() { _future = _load(); }),
+          onRetry: () => setState(() {
+            _future = _load();
+          }),
         );
       }
       final items = snapshot.data;
@@ -835,13 +837,7 @@ class SubmissionPrepScreen extends StatelessWidget {
       title: 'Gönderimi hazırla',
       backgroundColor: SawFlawColors.homeCanvas,
       bodyGap: 23 * scale,
-      childSpacings: [
-        28 * scale,
-        33 * scale,
-        27 * scale,
-        28 * scale,
-        32 * scale,
-      ],
+      childSpacings: [28 * scale, 33 * scale, 28 * scale, 32 * scale],
       children: [
         FigmaCard(
           padding: EdgeInsets.all(10 * scale),
@@ -852,11 +848,6 @@ class SubmissionPrepScreen extends StatelessWidget {
           ),
         ),
         const _PrepReadyCard(),
-        _ObservationPreview(
-          flatTags: true,
-          tagSpacing: 18 * scale,
-          tagHeight: 42 * scale,
-        ),
         _LocationActionCard(
           title: 'Konum seç / düzelt',
           subtitle: 'EXIF yoksa konum ayrıca seçilir.',
@@ -874,82 +865,6 @@ class SubmissionPrepScreen extends StatelessWidget {
       ],
     );
   }
-}
-
-class _ObservationPreview extends StatelessWidget {
-  const _ObservationPreview({
-    this.flatTags = false,
-    this.tagSpacing = 14,
-    this.tagHeight = 42,
-  });
-  final bool flatTags;
-  final double tagSpacing;
-  final double tagHeight;
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text(
-        'Gözlem etiketi (taslak, isteğe bağlı)',
-        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-      ),
-      const SizedBox(height: 4),
-      const Text(
-        'Etiket kaydı API tarafından desteklenmiyor.',
-        style: TextStyle(fontSize: 12, color: SawFlawColors.muted),
-      ),
-      SizedBox(height: tagSpacing),
-      Row(
-        children: [
-          Expanded(
-            child: _StaticTag(
-              label: 'Bozulma',
-              flat: flatTags,
-              height: tagHeight,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _StaticTag(
-              label: 'Sürüş riski',
-              flat: flatTags,
-              height: tagHeight,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _StaticTag(label: 'Acil', flat: flatTags, height: tagHeight),
-          ),
-        ],
-      ),
-    ],
-  );
-}
-
-class _StaticTag extends StatelessWidget {
-  const _StaticTag({required this.label, this.flat = false, this.height = 42});
-  final String label;
-  final bool flat;
-  final double height;
-  @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(12),
-      border: flat ? null : Border.all(color: SawFlawColors.outline),
-    ),
-    child: Text(
-      label,
-      textAlign: TextAlign.center,
-      style: TextStyle(
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        color: SawFlawColors.muted,
-      ),
-    ),
-  );
 }
 
 class _LocationActionCard extends StatelessWidget {
@@ -1090,7 +1005,6 @@ class AnalysisResultScreen extends StatelessWidget {
     children: [
       const _DetectedPhoto(),
       const _AnalysisSummaryCard(),
-      const _ObservationPreview(),
       _LocationActionCard(
         title: 'Konum seç / düzenle',
         subtitle: 'Bildirim konumunu onayla',
@@ -1873,7 +1787,6 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
       childSpacings: [
         18 * scale,
         15 * scale,
-        16 * scale,
         4 * scale,
         24 * scale,
       ],
@@ -1950,7 +1863,6 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
             ],
           ),
         ),
-        _ObservationPreview(tagSpacing: 20 * scale, tagHeight: 42 * scale),
         _LocationActionCard(
           title: 'Konumu değiştir',
           subtitle: draft.selectedPoint == null
@@ -2012,7 +1924,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     await deps.api.signOut();
     deps.notifySessionChanged();
     if (!mounted) return;
-    setState(() { _future = _load(); });
+    setState(() {
+      _future = _load();
+    });
   }
 
   @override
@@ -2069,7 +1983,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
           else if (snapshot.hasError)
             _InlineLoadError(
               message: 'Profil kayıtları alınamadı.',
-              onRetry: () => setState(() { _future = _load(); }),
+              onRetry: () => setState(() {
+                _future = _load();
+              }),
             )
           else if (signedOut)
             _SignedOutPrompt(onTap: () => _go(context, SawFlawScreen.signIn))
