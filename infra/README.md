@@ -45,13 +45,43 @@ Betik API ve worker'ı kısa süre durdurur, PostgreSQL dump'ını, özel medya 
 
 ## Geri yükleme ve taşıma
 
-Hedefte aynı kaynak ağacını, Docker'ı, güvenli `.env` ayarlarını ve ayrı salt okunur model dosyasını hazırlayın. Yeni bir proje adı seçin. Aynı host üzerinde prova yapıyorsanız farklı dış portlar kullanın. Hedefte yalnız veritabanı çalışabilir. Önce gerekli imajları oluşturun.
+Hedefte aynı kaynak ağacını, Docker'ı, güvenli `.env` ayarlarını ve ayrı salt okunur model dosyasını hazırlayın. Yeni bir proje adı seçin. Aynı host üzerinde prova yapıyorsanız `.env` değerlerini ezmeyen, yalnız boşta olan `API_PUBLIC_PORT` ve `PANEL_PUBLIC_PORT` değerlerini içeren ayrı bir env dosyası hazırlayın. Bu dosyayı bütün Compose komutlarına ikinci `--env-file` olarak verin; yedekleme betiği yine kaynak `.env` dosyasını kullanır. Hedefte yalnız veritabanı çalışabilir. Önce gerekli imajları oluşturun.
 
 ```sh
 TARGET=sawflaw-restore
-docker compose --env-file .env -p "$TARGET" -f infra/compose.yml -f infra/compose.server.yml build
+TARGET_ENV=/secure/sawflaw-restore-ports.env # only API_PUBLIC_PORT and PANEL_PUBLIC_PORT
+docker compose --env-file .env --env-file "$TARGET_ENV" -p "$TARGET" -f infra/compose.yml -f infra/compose.server.yml build
+```
+
+Buildx, `compose.yml` içindeki servis build argümanlarını (backend için `MEDIA_PATH` ve `KEYS_PATH` dahil) `.env` üzerinden alır. İmajları hem Mac hem yaygın Linux sunucu mimarisi için yerelde derlemek için depo kökünde çalıştırın:
+
+```sh
+build_arch() {
+  platform="$1"
+  arch="$2"
+  prefix="sawflaw-build-$arch"
+  docker buildx bake --allow=fs.read=. --builder desktop-linux \
+    --file infra/compose.yml \
+    --set '*.context=.' \
+    --set "*.platform=$platform" \
+    --load \
+    --set "api.tags=$prefix-api:latest" \
+    --set "archive.tags=$prefix-archive:latest" \
+    --set "db.tags=$prefix-db:latest" \
+    --set "inference.tags=$prefix-inference:latest" \
+    --set "migrate.tags=$prefix-migrate:latest" \
+    --set "panel.tags=$prefix-panel:latest" \
+    --set "worker.tags=$prefix-worker:latest"
+}
+build_arch linux/arm64 arm64
+build_arch linux/amd64 amd64
+```
+
+Bu komut Compose tanımındaki tüm imaj hedeflerini ayrı mimari etiketleriyle yerel Docker deposuna yükler; imajları yayınlamaz veya servis başlatmaz.
+
+```sh
 python3 infra/scripts/backup-restore.py --env-file .env --project "$TARGET" --target server restore /secure/backup/sawflaw-001
-docker compose --env-file .env -p "$TARGET" -f infra/compose.yml -f infra/compose.server.yml up -d --wait
+docker compose --env-file .env --env-file "$TARGET_ENV" -p "$TARGET" -f infra/compose.yml -f infra/compose.server.yml up -d --wait
 ```
 
 Geri yükleme dolu veritabanı veya volume saptarsa durur. Yalnız hedefteki verinin silinmesini açıkça istiyorsanız, diğer servisleri durdurduktan sonra `restore ... --replace` kullanın. Bu işlem mevcut veriyi siler. Başarısız bir geri yüklemeyi kısmen dolu kabul edin ve yeniden denemeden önce hedefi inceleyin. Yedekle birlikte model dosyasını ve sürüm ayarını güvenli yoldan taşıyın. Giriş, özel fotoğraf, kamu haritası ve sağlık kontrollerini hedefte doğrulayın.

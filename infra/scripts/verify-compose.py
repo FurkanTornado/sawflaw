@@ -25,6 +25,8 @@ parser.add_argument("--state", required=True, type=Path)
 parser.add_argument("--target", choices=("mac", "server"), default="mac")
 parser.add_argument("--image", type=Path)
 parser.add_argument("--verify-only", action="store_true")
+parser.add_argument("--no-pause-inference", action="store_true",
+                     help="Measure the 15-upload burst while inference keeps running.")
 parser.add_argument("--disposable", action="store_true", required=True)
 args = parser.parse_args()
 if not args.project.startswith("sfg11") or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in args.project):
@@ -170,19 +172,28 @@ try:
         with times_lock:
             upload_times.append((time.monotonic() - start) * 1000)
         return result
-    # Hold inference while the API accepts the entire burst.
-    dc("pause", "inference")
-    try:
+    # AC-01's default holds inference to prove durable queueing. D-05 can
+    # opt out so the measured burst includes normal inference service time.
+    if args.no_pause_inference:
         with ThreadPoolExecutor(max_workers=15) as pool:
             ids = list(pool.map(concurrent_upload, range(15)))
-    finally:
-        dc("unpause", "inference")
+    else:
+        dc("pause", "inference")
+        try:
+            with ThreadPoolExecutor(max_workers=15) as pool:
+                ids = list(pool.map(concurrent_upload, range(15)))
+        finally:
+            dc("unpause", "inference")
     check("15 concurrent uploads accepted", len(set(ids)) == 15)
     containers = dc("ps", "-q").splitlines()
     stats = subprocess.run(["docker", "stats", "--no-stream", "--format",
                             "{{.Name}} CPU={{.CPUPerc}} MEM={{.MemUsage}}", *containers],
                            check=True, capture_output=True, text=True).stdout
     print("Mac Docker resource sample:\n" + stats, flush=True)
+    if args.no_pause_inference:
+        wait("queued jobs complete before restart", lambda: sql(
+            "SELECT count(*) FROM submissions WHERE id IN (" + ",".join(f"'{i}'" for i in ids) +
+            ") AND processing_status='Succeeded'") == "15")
     dc("restart", "worker")
     dc("restart", "api")
     dc("restart", "db")
