@@ -1,6 +1,6 @@
 # SawFlaw Compose
 
-Mac, MVP sunucusudur. Linux sunucu profili aynı uygulama ve veri düzenini kullanır. VPS kurulumu ve HTTPS vekili bu teslimin kapsamı dışındadır.
+MVP, Linux sunucuda (`compose.server.yml`) çalışır; Mac (`compose.mac.yml`) yedek ve geliştirme ortamıdır. İkisi aynı uygulama ve veri düzenini kullanır.
 
 ## Mac'te başlatma
 
@@ -86,7 +86,7 @@ docker compose --env-file .env --env-file "$TARGET_ENV" -p "$TARGET" -f infra/co
 
 Geri yükleme dolu veritabanı veya volume saptarsa durur. Yalnız hedefteki verinin silinmesini açıkça istiyorsanız, diğer servisleri durdurduktan sonra `restore ... --replace` kullanın. Bu işlem mevcut veriyi siler. Başarısız bir geri yüklemeyi kısmen dolu kabul edin ve yeniden denemeden önce hedefi inceleyin. Yedekle birlikte model dosyasını ve sürüm ayarını güvenli yoldan taşıyın. Giriş, özel fotoğraf, kamu haritası ve sağlık kontrollerini hedefte doğrulayın.
 
-Sunucu ek dosyası varsayılan olarak API ve paneli loopback adresine bağlar. Üretim için HTTPS'yi dış ters vekilde sağlayın ve gerekli erişimi orada yapılandırın. Bu teslimde VPS kurulumu yapılmadı. İmajları hedef mimaride yerel olarak derleyin. İmaj yayını gerekmez.
+Sunucu ek dosyası varsayılan olarak API ve paneli loopback adresine bağlar. Üretim için HTTPS'yi dış ters vekilde sağlayın ve gerekli erişimi orada yapılandırın. Mevcut kurulumda bunu Tailscale özel ağı sağlar (`tailscale serve`). İmajları hedef mimaride yerel olarak derleyin. İmaj yayını gerekmez.
 
 ## Doğrulama
 

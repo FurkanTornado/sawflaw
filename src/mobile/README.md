@@ -20,11 +20,11 @@ flutter run \
   --dart-define=SAWFLAW_TILE_ATTRIBUTION_URL=https://tiles.example.test/copyright
 ```
 
-Login tokens are stored with `flutter_secure_storage`. A gallery photo requires a manually selected map pin because the current GPS reading does not establish where an older photo was taken. Camera photos can use GPS or a manual pin.
+Login tokens are stored with `flutter_secure_storage`. A gallery photo uses its EXIF location when it has one; otherwise the user selects a pin. Camera photos can use GPS or a manual pin.
 
-Candidate selection, the notification inbox, nearby-record lookup, re-photo requests, and contribution totals remain mock flows because the matching API endpoints are not available. Address search accepts coordinates; there is no geocoding provider. The registration screen's display-name field is not saved by the current registration endpoint.
+Candidate selection, the notification inbox, nearby confirmation, re-photo requests, and admin review use the real API. Address search accepts coordinates; there is no geocoding provider. The registration screen's display-name field is not saved by the current registration endpoint.
 
-Uploads send `locationSource`: `gps` for a device reading, `pin` for a manually selected point.
+Uploads send `locationSource`: `gps` for a device reading, `exif` for the photo's own location, `pin` for a manually selected point.
 
 Run validation from this directory with `flutter analyze` and `flutter test`. See the [project README](../../README.md) for overall status and remaining work.
 

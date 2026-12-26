@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -9,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sawflaw/app.dart';
 import 'package:sawflaw/core/api/admin_api.dart';
+import 'package:sawflaw/core/api/friendly_http_client.dart';
 import 'package:sawflaw/core/api/sawflaw_api_client.dart';
 import 'package:sawflaw/core/services/sawflaw_report_draft.dart';
 import 'package:sawflaw/core/widgets/sawflaw_map.dart';
@@ -88,6 +90,13 @@ class _RotatedPhotoApi extends _AdminApi {
   @override
   Future<Uint8List> getReviewMedia(String path) async =>
       base64Decode(_rotatedJpeg)..[_orientationOffset] = orientation;
+}
+
+class _InboxApi extends FakeSawFlawApi {
+  _InboxApi() : super(signedIn: true);
+  List<InboxNotification> items = [];
+  @override
+  Future<List<InboxNotification>> getNotifications() async => items;
 }
 
 class _Store implements AccessTokenStore {
@@ -206,6 +215,56 @@ void main() {
       ]);
     },
   );
+
+  testWidgets('returning to a tab or the app loads new notifications', (
+    t,
+  ) async {
+    final api = _InboxApi();
+    final dot = find.byKey(const ValueKey('home-unread'));
+    await t.pumpWidget(SawFlawApp(api: api));
+    await t.pumpAndSettle();
+    expect(dot, findsNothing);
+
+    await t.tap(find.byKey(const ValueKey('tab-history')));
+    await t.pumpAndSettle();
+    api.items = [
+      const InboxNotification('n1', 'analysis-result', {}, false, null),
+    ];
+    await t.tap(find.byKey(const ValueKey('tab-home')));
+    await t.pumpAndSettle();
+    expect(dot, findsOneWidget);
+
+    api.items = [];
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(dot, findsNothing);
+  });
+
+  test('network failures become short Turkish messages', () async {
+    Future<String> failure(Future<http.Response> Function() answer) async {
+      final client = FriendlyHttpClient(
+        MockClient((_) => answer()),
+        requestTimeout: const Duration(milliseconds: 20),
+      );
+      try {
+        await client.get(Uri.parse('https://example.test'));
+        return 'ok';
+      } catch (error) {
+        return '$error';
+      }
+    }
+
+    expect(await failure(() async => http.Response('', 200)), 'ok');
+    expect(
+      await failure(() => throw http.ClientException('Connection refused')),
+      startsWith('Sunucuya bağlanılamadı'),
+    );
+    expect(
+      await failure(() => Completer<http.Response>().future),
+      startsWith('Sunucu zamanında yanıt vermedi'),
+    );
+  });
 
   testWidgets('sign-in offers test accounts only when configured', (t) async {
     const accounts = TestAccounts(

@@ -8,7 +8,7 @@ class SawFlawTabShell extends StatefulWidget {
 }
 
 class _SawFlawTabShellState extends State<SawFlawTabShell>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   SawFlawTab _tab = SawFlawTab.home;
   bool _admin = false;
   int _roleRequest = 0;
@@ -16,12 +16,28 @@ class _SawFlawTabShellState extends State<SawFlawTabShell>
   double _direction = 1;
   double _drag = 0;
   final _visited = <SawFlawTab>{SawFlawTab.home};
+  final _loads = <SawFlawTab, int>{};
   ValueNotifier<int>? _changes;
   late final AnimationController _animation = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
     value: 1,
   );
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) setState(() => _reload(_tab));
+  }
+
+  /// Makes the page load current data. The map keeps its position; the other
+  /// pages start again.
+  void _reload(SawFlawTab tab) => _loads[tab] = (_loads[tab] ?? 0) + 1;
 
   @override
   void didChangeDependencies() {
@@ -75,13 +91,14 @@ class _SawFlawTabShellState extends State<SawFlawTabShell>
     setState(() {
       _direction = tab.index > _tab.index ? 1 : -1;
       _tab = tab;
-      _visited.add(tab);
+      if (!_visited.add(tab)) _reload(tab);
     });
     _animation.forward(from: 0);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _changes?.removeListener(_sessionChanged);
     _animation.dispose();
     super.dispose();
@@ -89,7 +106,10 @@ class _SawFlawTabShellState extends State<SawFlawTabShell>
 
   Widget _page(SawFlawTab tab) => switch (tab) {
     SawFlawTab.home => const HomeScreen(),
-    SawFlawTab.map => const MapScreen(kind: MapKind.active),
+    SawFlawTab.map => MapScreen(
+      kind: MapKind.active,
+      revision: _loads[tab] ?? 0,
+    ),
     SawFlawTab.history => const NotificationsScreen(mode: NotificationMode.all),
     SawFlawTab.profile => const ProfileScreen(),
     SawFlawTab.admin => const AdminQueueScreen(),
@@ -134,7 +154,9 @@ class _SawFlawTabShellState extends State<SawFlawTabShell>
             children: [
               for (final tab in _tabs)
                 KeyedSubtree(
-                  key: ValueKey(tab),
+                  key: ValueKey(
+                    tab == SawFlawTab.map ? tab : (tab, _loads[tab] ?? 0),
+                  ),
                   child: _visited.contains(tab)
                       ? _page(tab)
                       : const SizedBox.shrink(),

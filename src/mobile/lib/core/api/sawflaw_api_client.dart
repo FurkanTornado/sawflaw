@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/photo_upload_file.dart';
 import 'admin_api.dart';
+import 'friendly_http_client.dart';
 
 class SawFlawConfig {
   const SawFlawConfig({
@@ -119,7 +120,7 @@ class SawFlawApiClient implements SawFlawApi, AdminSawFlawApi {
     http.Client? httpClient,
   }) : _config = config,
        _tokenStore = tokenStore ?? SecureAccessTokenStore(),
-       _http = httpClient ?? http.Client();
+       _http = FriendlyHttpClient(httpClient ?? http.Client());
 
   final SawFlawConfig _config;
   final AccessTokenStore _tokenStore;
@@ -614,6 +615,7 @@ const _photoErrorMessages = {
   'invalid_signature': _unreadablePhotoMessage,
   'empty_file': _unreadablePhotoMessage,
   'file_too_large': 'Fotoğraf sunucunun kabul ettiği boyutu aşıyor.',
+  'invalid_multipart': 'Fotoğraf sunucunun kabul ettiği boyutu aşıyor.',
   'dimensions_too_large':
       'Fotoğrafın çözünürlüğü çok yüksek. Daha küçük bir fotoğraf seç.',
   'dimensions_too_small':

@@ -185,8 +185,10 @@ class SawFlawBrandHeader extends StatelessWidget {
     super.key,
     required this.onNotifications,
     required this.onSettings,
+    this.hasUnread = false,
   });
 
+  final bool hasUnread;
   final VoidCallback onNotifications;
   final VoidCallback onSettings;
 
@@ -224,11 +226,13 @@ class SawFlawBrandHeader extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 figmaAsset('6aaedebf647d4a59.svg', width: 19, height: 19),
-                Positioned(
-                  right: -2,
-                  top: -2,
-                  child: figmaAsset('50408592ebf2cfc8.svg', width: 7, height: 7),
-                ),
+                if (hasUnread)
+                  Positioned(
+                    key: const ValueKey('home-unread'),
+                    right: -2,
+                    top: -2,
+                    child: figmaAsset('50408592ebf2cfc8.svg', width: 7, height: 7),
+                  ),
               ],
             ),
           ),

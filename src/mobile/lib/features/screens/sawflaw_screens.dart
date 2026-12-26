@@ -1,7 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
@@ -47,6 +47,17 @@ String _publicationLabel(String value) => switch (value.toLowerCase()) {
   'rejected' => 'Uygun bulunmadı',
   'pending' => 'İnceleme bekliyor',
   _ => value,
+};
+
+String _matchLabel(String value) => switch (value.toLowerCase()) {
+  'notchecked' => 'Henüz bakılmadı',
+  'nocandidate' => 'Benzer kayıt yok',
+  'candidatefound' => 'Benzer kayıt bulundu',
+  'awaitinguser' => 'Yanıtın bekleniyor',
+  'linkedexisting' => 'Var olan kayda bağlandı',
+  'confirmeddifferent' => 'Ayrı kayıt',
+  'manualreview' => 'Yönetici inceliyor',
+  _ => 'Bilinmiyor',
 };
 
 String _submissionStatus(OwnedSubmission item) {
@@ -149,6 +160,45 @@ class SawFlawScreenView extends StatelessWidget {
   };
 }
 
+/// The bell shows a dot only while an unread notification exists.
+class _HomeHeader extends StatefulWidget {
+  const _HomeHeader({required this.onNotifications, required this.onSettings});
+  final VoidCallback onNotifications, onSettings;
+
+  @override
+  State<_HomeHeader> createState() => _HomeHeaderState();
+}
+
+class _HomeHeaderState extends State<_HomeHeader> {
+  Future<bool>? _unread;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unread ??= _load(SawFlawDependencies.of(context).api);
+  }
+
+  Future<bool> _load(SawFlawApi api) async {
+    try {
+      if (!await api.hasSession()) return false;
+      final items = await api.getNotifications();
+      return items.any((item) => item.readAt == null);
+    } catch (_) {
+      return false; // The dot is a hint; the inbox itself reports errors.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool>(
+    future: _unread,
+    builder: (context, snapshot) => SawFlawBrandHeader(
+      hasUnread: snapshot.data ?? false,
+      onNotifications: widget.onNotifications,
+      onSettings: widget.onSettings,
+    ),
+  );
+}
+
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -163,7 +213,7 @@ class HomeScreen extends StatelessWidget {
                 .clamp(16.0, 75.0)
                 .toDouble(),
           ),
-          SawFlawBrandHeader(
+          _HomeHeader(
             onNotifications: () => _go(context, SawFlawScreen.notificationsAll),
             onSettings: () => _go(context, SawFlawScreen.settings),
           ),
@@ -837,7 +887,7 @@ class SubmissionPrepScreen extends StatelessWidget {
       title: 'Gönderimi hazırla',
       backgroundColor: SawFlawColors.homeCanvas,
       bodyGap: 23 * scale,
-      childSpacings: [28 * scale, 33 * scale, 28 * scale, 32 * scale],
+      childSpacings: [28 * scale, 33 * scale, 32 * scale],
       children: [
         FigmaCard(
           padding: EdgeInsets.all(10 * scale),
@@ -856,7 +906,6 @@ class SubmissionPrepScreen extends StatelessWidget {
           showTrailingIcon: false,
           verticalPadding: 18 * scale,
         ),
-        const _StaticNotePreview(hint: 'Kısa açıklama ekle...'),
         FigmaPrimaryButton(
           label: 'Konumu Doğrula',
           onPressed: () => _go(context, SawFlawScreen.locationSelect),
@@ -937,35 +986,6 @@ class _LocationActionCard extends StatelessWidget {
   );
 }
 
-class _StaticNotePreview extends StatelessWidget {
-  const _StaticNotePreview({required this.hint, this.labelSpacing = 12});
-  final String hint;
-  final double labelSpacing;
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text(
-        'Not (kullanılamıyor)',
-        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-      ),
-      SizedBox(height: labelSpacing),
-      Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          'API henüz not kaydetmeyi desteklemiyor.',
-          style: const TextStyle(fontSize: 12, color: SawFlawColors.muted),
-        ),
-      ),
-    ],
-  );
-}
-
 class _PrepReadyCard extends StatelessWidget {
   const _PrepReadyCard();
   @override
@@ -1010,7 +1030,6 @@ class AnalysisResultScreen extends StatelessWidget {
         subtitle: 'Bildirim konumunu onayla',
         onTap: () => _go(context, SawFlawScreen.locationSelect),
       ),
-      const _StaticNotePreview(hint: 'İsteğe bağlı kısa açıklama ekle...'),
       FigmaPrimaryButton(
         label: 'Konumu incele',
         onPressed: () => _go(context, SawFlawScreen.locationSelect),
@@ -1784,7 +1803,7 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
       title: 'Gönderim özeti',
       backgroundColor: SawFlawColors.homeCanvas,
       bodyGap: 17 * scale,
-      childSpacings: [18 * scale, 15 * scale, 4 * scale, 24 * scale],
+      childSpacings: [18 * scale, 15 * scale, 24 * scale],
       children: [
         _DraftPhoto(photo: draft.photo, height: 242 * scale, radius: 15),
         FigmaCard(
@@ -1870,10 +1889,6 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
           onTap: () => _go(context, SawFlawScreen.locationSelect),
           leadingIcon: Icons.gps_fixed,
           verticalPadding: 16 * scale,
-        ),
-        const _StaticNotePreview(
-          hint: 'İsteğe bağlı kısa açıklama ekle...',
-          labelSpacing: 0,
         ),
         FigmaPrimaryButton(
           label: 'Fotoğrafı gönder',
@@ -2294,7 +2309,7 @@ class _RemoteSubmissionDetailState extends State<_RemoteSubmissionDetail> {
             label: 'Yayın',
             value: _publicationLabel(item.publicationStatus),
           ),
-          _DetailRow(label: 'Eşleşme', value: item.matchStatus),
+          _DetailRow(label: 'Eşleşme', value: _matchLabel(item.matchStatus)),
           if (item.matchStatus.toLowerCase() == 'awaitinguser')
             FigmaPrimaryButton(
               label: 'Eşleşmeyi değerlendir',
@@ -2585,8 +2600,11 @@ class _AuthScreenState extends State<AuthScreen> {
 enum MapKind { active, density, contributions }
 
 class MapScreen extends StatefulWidget {
-  const MapScreen({super.key, required this.kind});
+  const MapScreen({super.key, required this.kind, this.revision = 0});
   final MapKind kind;
+
+  /// A new value loads current records without moving the map.
+  final int revision;
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -2601,6 +2619,26 @@ class _MapScreenState extends State<MapScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reportsFuture ??= SawFlawDependencies.of(context).api.getPublicReports();
+  }
+
+  @override
+  void didUpdateWidget(MapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.revision != oldWidget.revision) _refresh();
+  }
+
+  /// Swaps in new records only once they arrive, so the map stays in place.
+  Future<void> _refresh() async {
+    final previous = _reportsFuture;
+    try {
+      final reports = await SawFlawDependencies.of(
+        context,
+      ).api.getPublicReports();
+      if (!mounted || _reportsFuture != previous) return;
+      setState(() => _reportsFuture = SynchronousFuture(reports));
+    } catch (_) {
+      // Keep the records already shown.
+    }
   }
 
   void _selectMode(MapKind kind) {
@@ -2913,6 +2951,24 @@ class ContributionAddedScreen extends StatelessWidget {
   );
 }
 
+Future<void> _showPrivacy(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: const Text('Gizlilik'),
+    content: const Text(
+      'Orijinal fotoğrafını yalnız sen ve yöneticiler görebilir. Haritada '
+      'yalnız yöneticinin onayladığı kırpılmış bölüm yayımlanır; çekim '
+      'bilgileri bu bölümden çıkarılır. E-posta adresin haritada görünmez.',
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Kapat'),
+      ),
+    ],
+  ),
+);
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
   @override
@@ -2923,7 +2979,7 @@ class SettingsScreen extends StatelessWidget {
       _ProfileAction(
         icon: Icons.notifications_none,
         title: 'Bildirim izinleri',
-        subtitle: 'Push ve uygulama içi bildirimler',
+        subtitle: 'Uygulama içi bildirimler',
         onTap: () => _go(context, SawFlawScreen.inbox),
       ),
       _ProfileAction(
@@ -2942,11 +2998,11 @@ class SettingsScreen extends StatelessWidget {
         icon: Icons.lock_outline,
         title: 'Gizlilik',
         subtitle: 'Fotoğraf ve özel gönderim erişimi',
-        onTap: () {},
+        onTap: () => _showPrivacy(context),
       ),
       const FigmaInfoBox(
         title: 'Bildirimler',
-        message: 'Push izni olmadan da durumlar Bildirimlerim içinde görünür.',
+        message: 'Durum değişiklikleri Geçmiş sekmesinde görünür.',
       ),
     ],
   );
@@ -3094,7 +3150,7 @@ class SubmissionStatusScreen extends StatelessWidget {
         ),
         const FigmaInfoBox(
           title: 'Durum değişiklikleri kayıt altındadır.',
-          message: 'Örnek bildirim · gerçek veri değil',
+          message: 'Güncel durumu Geçmiş sekmesinden izleyebilirsin.',
         ),
         FigmaPrimaryButton(
           label: 'Devam et',
