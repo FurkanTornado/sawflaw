@@ -204,6 +204,34 @@ void main() {
     },
   );
 
+  testWidgets('sign-in offers test accounts only when configured', (t) async {
+    const accounts = TestAccounts(
+      userEmail: 'user@example.test',
+      adminEmail: 'admin@example.test',
+      password: 'example-password',
+    );
+    Future<void> open(Widget screen) async {
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(MaterialApp(home: screen));
+      await t.pumpAndSettle();
+    }
+
+    await open(const AuthScreen(signUp: false));
+    expect(find.text('Test hesabı seç'), findsNothing);
+    await open(const AuthScreen(signUp: true, testAccounts: accounts));
+    expect(find.text('Test hesabı seç'), findsNothing);
+
+    await open(const AuthScreen(signUp: false, testAccounts: accounts));
+    for (final (label, email) in accounts.choices) {
+      await t.tap(find.widgetWithText(ActionChip, label));
+      await t.pump();
+      final fields = t.widgetList<TextField>(find.byType(TextField)).toList();
+      expect(fields.first.controller!.text, email);
+      expect(fields.last.controller!.text, accounts.password);
+      expect(fields.last.obscureText, isTrue);
+    }
+  });
+
   testWidgets('admin review draws boxes on the EXIF-rotated photo', (t) async {
     await t.pumpWidget(SawFlawApp(api: _RotatedPhotoApi()));
     await t.pumpAndSettle();

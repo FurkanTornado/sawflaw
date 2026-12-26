@@ -26,3 +26,13 @@ Candidate selection, the notification inbox, nearby-record lookup, re-photo requ
 Uploads send `locationSource`: `gps` for a device reading, `pin` for a manually selected point.
 
 Run validation from this directory with `flutter analyze` and `flutter test`. See the [project README](../../README.md) for overall status and remaining work.
+
+## Test hesapları
+
+Giriş ekranı, derlemeye `SAWFLAW_TEST_USER_EMAIL`, `SAWFLAW_TEST_ADMIN_EMAIL` ve `SAWFLAW_TEST_PASSWORD` verilirse iki hesabı seçenek olarak gösterir. Değerler Git'e eklenmeyen yerel dosyadan okunur:
+
+```sh
+flutter run --dart-define-from-file=../../.env.test-accounts --dart-define=SAWFLAW_API_BASE_URL=http://127.0.0.1:5055
+```
+
+Parola uygulamanın içine gömülür. Böyle bir derlemeyi başkasına verme veya yayımlama.

@@ -1784,12 +1784,7 @@ class _SubmissionSummaryScreenState extends State<SubmissionSummaryScreen> {
       title: 'Gönderim özeti',
       backgroundColor: SawFlawColors.homeCanvas,
       bodyGap: 17 * scale,
-      childSpacings: [
-        18 * scale,
-        15 * scale,
-        4 * scale,
-        24 * scale,
-      ],
+      childSpacings: [18 * scale, 15 * scale, 4 * scale, 24 * scale],
       children: [
         _DraftPhoto(photo: draft.photo, height: 242 * scale, radius: 15),
         FigmaCard(
@@ -2351,9 +2346,34 @@ class _DetailRow extends StatelessWidget {
   );
 }
 
+/// Test accounts offered on the sign-in screen.
+///
+/// They exist only in builds made with the matching dart-defines, so neither
+/// the source nor a normal build contains credentials.
+class TestAccounts {
+  const TestAccounts({
+    this.userEmail = const String.fromEnvironment('SAWFLAW_TEST_USER_EMAIL'),
+    this.adminEmail = const String.fromEnvironment('SAWFLAW_TEST_ADMIN_EMAIL'),
+    this.password = const String.fromEnvironment('SAWFLAW_TEST_PASSWORD'),
+  });
+  final String userEmail, adminEmail, password;
+
+  List<(String, String)> get choices => [
+    if (password.isNotEmpty) ...[
+      if (userEmail.isNotEmpty) ('Kullanıcı', userEmail),
+      if (adminEmail.isNotEmpty) ('Yönetici', adminEmail),
+    ],
+  ];
+}
+
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, required this.signUp});
+  const AuthScreen({
+    super.key,
+    required this.signUp,
+    this.testAccounts = const TestAccounts(),
+  });
   final bool signUp;
+  final TestAccounts testAccounts;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -2374,6 +2394,12 @@ class _AuthScreenState extends State<AuthScreen> {
     _passwordController.dispose();
     super.dispose();
   }
+
+  void _fillTestAccount(String email) => setState(() {
+    _emailController.text = email;
+    _passwordController.text = widget.testAccounts.password;
+    _error = null;
+  });
 
   Future<void> _submit() async {
     if (_busy) return;
@@ -2436,6 +2462,24 @@ class _AuthScreenState extends State<AuthScreen> {
               style: TextStyle(fontSize: 11, color: SawFlawColors.muted),
             ),
             const SizedBox(height: 18),
+            if (!widget.signUp && widget.testAccounts.choices.isNotEmpty) ...[
+              const Text(
+                'Test hesabı seç',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final (label, email) in widget.testAccounts.choices)
+                    ActionChip(
+                      label: Text(label),
+                      onPressed: _busy ? null : () => _fillTestAccount(email),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
             if (widget.signUp) ...[
               const Text(
                 'Ad veya görünen ad',
