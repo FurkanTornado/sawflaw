@@ -70,7 +70,9 @@ class _AdminApi extends FakeSawFlawApi implements AdminSawFlawApi {
   }
 }
 
-// 40x20 pixels with EXIF orientation 6, so it is shown as 20x40.
+// 40x20 pixels with EXIF orientation 6. The orientation is the byte at
+// [_orientationOffset], so tests can derive the other cases.
+const _orientationOffset = 49;
 const _rotatedJpeg =
     '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAA'
     'AAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWG'
@@ -81,10 +83,11 @@ const _rotatedJpeg =
     'AAf/2Q==';
 
 class _RotatedPhotoApi extends _AdminApi {
-  _RotatedPhotoApi() : super(signedIn: true);
+  _RotatedPhotoApi(this.orientation) : super(signedIn: true);
+  final int orientation;
   @override
   Future<Uint8List> getReviewMedia(String path) async =>
-      base64Decode(_rotatedJpeg);
+      base64Decode(_rotatedJpeg)..[_orientationOffset] = orientation;
 }
 
 class _Store implements AccessTokenStore {
@@ -232,29 +235,38 @@ void main() {
     }
   });
 
-  testWidgets('admin review draws boxes on the EXIF-rotated photo', (t) async {
-    await t.pumpWidget(SawFlawApp(api: _RotatedPhotoApi()));
-    await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('tab-admin')));
-    await t.pumpAndSettle();
-    await t.tap(find.textContaining('Başvuru #'));
-    await t.pumpAndSettle();
-    final canvas = find.byWidgetPredicate(
-      (w) =>
-          w is CustomPaint &&
-          w.foregroundPainter.runtimeType.toString() == '_DetectionPainter',
-    );
-    final photo = find.descendant(of: canvas, matching: find.byType(Image));
-    await t.runAsync(
-      () => precacheImage(t.widget<Image>(photo).image, t.element(photo)),
-    );
-    await t.pumpAndSettle();
-    expect(t.getSize(canvas), const Size(20, 40));
-    expect(
-      t.renderObject(canvas),
-      paints..rect(rect: const Rect.fromLTWH(10, 10, 20, 20)),
-    );
-  });
+  for (final (orientation, shown) in const [
+    (1, Size(40, 20)),
+    (3, Size(40, 20)),
+    (6, Size(20, 40)),
+    (8, Size(20, 40)),
+  ]) {
+    testWidgets('admin review draws boxes on EXIF orientation $orientation', (
+      t,
+    ) async {
+      await t.pumpWidget(SawFlawApp(api: _RotatedPhotoApi(orientation)));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('tab-admin')));
+      await t.pumpAndSettle();
+      await t.tap(find.textContaining('Başvuru #'));
+      await t.pumpAndSettle();
+      final canvas = find.byWidgetPredicate(
+        (w) =>
+            w is CustomPaint &&
+            w.foregroundPainter.runtimeType.toString() == '_DetectionPainter',
+      );
+      final photo = find.descendant(of: canvas, matching: find.byType(Image));
+      await t.runAsync(
+        () => precacheImage(t.widget<Image>(photo).image, t.element(photo)),
+      );
+      await t.pumpAndSettle();
+      expect(t.getSize(canvas), shown);
+      expect(
+        t.renderObject(canvas),
+        paints..rect(rect: const Rect.fromLTWH(10, 10, 20, 20)),
+      );
+    });
+  }
 
   testWidgets('U04 non-admin and sign-out hide management', (t) async {
     final api = _AdminApi(signedIn: true, admin: false);

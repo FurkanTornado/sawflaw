@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
+import logging
 import os
 import signal
 import sys
+import tempfile
 import time
 from collections import OrderedDict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -16,6 +21,8 @@ from uuid import UUID
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger("uvicorn.error")
 
 
 def _camel_case(name: str) -> str:
@@ -119,8 +126,64 @@ class SingleSlot:
             return None, self._terminal.get(key)
 
 
+WARM_UP_TIMEOUT_SECONDS = 180.0
+BLANK_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg=="
+)
+
+
+async def _warm_up(app: FastAPI) -> None:
+    """Run one blank analysis so a fresh container reads the model libraries from disk early.
+
+    Requests are served meanwhile. A failure is only logged: real analyses report their own errors.
+    """
+    process: asyncio.subprocess.Process | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="sawflaw-warm-up-") as directory:
+            blank = Path(directory) / "blank.png"
+            blank.write_bytes(BLANK_PNG)
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "sawflaw_inference.process",
+                cwd=str(SERVICE_DIR),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(process.communicate(_process_payload(blank)), WARM_UP_TIMEOUT_SECONDS)
+            if process.returncode != 0:
+                logger.warning("Warm-up analysis exited with code %s", process.returncode)
+    except Exception:
+        logger.warning("Warm-up analysis failed", exc_info=True)
+    finally:
+        if process is not None and process.returncode is None:
+            process.kill()
+            await process.wait()
+        app.state.warm = True
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    task = asyncio.create_task(_warm_up(app))
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 slot = SingleSlot()
-app = FastAPI(title="SawFlaw Inference")
+app = FastAPI(title="SawFlaw Inference", lifespan=_lifespan)
+app.state.warm = False
+
+
+def _process_payload(media_path: Path) -> bytes:
+    return json.dumps({
+        "mediaPath": str(media_path),
+        "modelPath": str(MODEL_PATH),
+        "modelVersion": MODEL_VERSION,
+        "confidenceThreshold": CONFIDENCE_THRESHOLD,
+        "minimumConfidence": MINIMUM_CONFIDENCE,
+    }).encode("utf-8")
 
 
 def _auth_error(token: str | None) -> JSONResponse | None:
@@ -229,6 +292,7 @@ def health() -> dict[str, str | bool]:
     return {
         "status": "ok",
         "isMock": False,
+        "warm": app.state.warm,
         "contractVersion": CONTRACT_VERSION,
         "modelVersion": MODEL_VERSION,
     }
@@ -258,13 +322,7 @@ async def analyze(
         return _error(503, reservation_error)
     assert operation is not None
 
-    payload = json.dumps({
-        "mediaPath": str(path),
-        "modelPath": str(MODEL_PATH),
-        "modelVersion": MODEL_VERSION,
-        "confidenceThreshold": CONFIDENCE_THRESHOLD,
-        "minimumConfidence": MINIMUM_CONFIDENCE,
-    }).encode("utf-8")
+    payload = _process_payload(path)
     spawn_task = asyncio.create_task(asyncio.create_subprocess_exec(
         sys.executable,
         "-m",

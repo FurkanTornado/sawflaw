@@ -125,7 +125,7 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,urllib.request; assert os.path.isfile(os.environ['SAWFLAW_MODEL_PATH']); urllib.request.urlopen('http://127.0.0.1:'+os.environ['INFERENCE_PORT']+'/healthz',timeout=3)"]
+      test: ["CMD", "python", "-c", "import json,os,urllib.request; assert os.path.isfile(os.environ['SAWFLAW_MODEL_PATH']); assert json.load(urllib.request.urlopen('http://127.0.0.1:'+os.environ['INFERENCE_PORT']+'/healthz',timeout=3))['warm']"]
       interval: 10s
       timeout: 5s
       retries: 20
